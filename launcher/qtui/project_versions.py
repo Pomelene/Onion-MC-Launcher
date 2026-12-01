@@ -133,7 +133,7 @@ class ProjectVersions(QDialog):
     def start_install(self,entry,plan=None):
         return self.launcher.install_project(
             self.project_id,self.kind,self.game,self.loader,version_id=self.vid,
-            release_id=entry['id'],release_entry=entry,reviewed_plan=plan)
+            release_id=entry['id'],release_entry=entry,reviewed_plan=plan,project_title=self.navigation_title)
 
     def review_dependencies(self,entry):
         from ..mod_updates import prepare_catalog_install

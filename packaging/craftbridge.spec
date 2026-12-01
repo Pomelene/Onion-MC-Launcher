@@ -46,6 +46,8 @@ a = Analysis(
 a.binaries=[entry for entry in a.binaries if Path(entry[0]).name.lower()!='opengl32sw.dll']
 if os.environ.get('ONION_PACK_QT','1')!='0':
     runpy.run_path(str(ROOT/'packaging/qt_payload.py'))['compress_payload'](a,ROOT)
+from PyInstaller.archive.writers import ZlibArchiveWriter
+ZlibArchiveWriter._COMPRESSION_LEVEL = 9
 pyz = PYZ(a.pure)
 
 exe = EXE(

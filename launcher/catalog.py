@@ -83,6 +83,7 @@ def download_version(downloader, version_obj: dict, target_dir: Path) -> Path:
     target_dir.mkdir(parents=True, exist_ok=True)
     job = DownloadJob(primary["url"], target,
                       sha1=(primary.get("hashes") or {}).get("sha1"),
+                      sha512=(primary.get("hashes") or {}).get("sha512"),
                       size=primary.get("size"), name=primary["filename"])
     downloader.download_one(job)
     return target

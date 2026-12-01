@@ -40,7 +40,7 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         self.tasks=TaskManager(self)
         from ..task_history import TaskHistory
         self.task_history=TaskHistory(self.root)
-        self.versions=[];self.kinds={};self.selected_version=self.config_obj.get('selected_version') or ''
+        self.versions=[];self.kinds={};self.base_versions={};self.version_scan=0;self.selected_version=self.config_obj.get('selected_version') or ''
         self.page_seq={};self.process=None;self.launch_pending=False;self.started_at=0;self.mutating=False;self.dialogs=[]
         self.setWindowTitle(f'{LAUNCHER_NAME} {LAUNCHER_VERSION}')
         resource=Path(getattr(sys,'_MEIPASS',self.root))/'assets/craftbridge.ico'
@@ -55,20 +55,20 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
 
     def _build(self):
         shell=GlassBackdrop();outer=column(shell,0,0);self.setCentralWidget(shell)
-        toolbar=TitleBar(self.frame_controller);toolbar.setFixedHeight(64);self.title_bar=toolbar;top=row(toolbar,0,0)
+        toolbar=TitleBar(self.frame_controller);toolbar.setFixedHeight(52);self.title_bar=toolbar;top=row(toolbar,0,0)
         toolbar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True)
-        home_area=QWidget();home_area.setFixedWidth(220);home_line=row(home_area,12,0)
+        home_area=QWidget();home_area.setFixedWidth(220);home_line=row(home_area,0,0);home_line.setContentsMargins(16,0,12,0)
         self.home_area=home_area;self.home_line=home_line
         self.home_button=button(tr('返回首页'),lambda:self.navigate('home'),'soft','home');self.home_button.setAccessibleName(tr('返回首页'));home_line.addWidget(self.home_button);home_line.addStretch();top.addWidget(home_area)
-        heading=QWidget();heading_line=row(heading,0,10);heading_line.setContentsMargins(24,0,12,0);top.addWidget(heading,1)
+        heading=QWidget();heading_line=row(heading,0,10);heading_line.setContentsMargins(24,0,14,0);top.addWidget(heading,1)
         self.heading_area=heading;self.heading_line=heading_line
-        self.back_button=button('',self.go_back,glyph='back');self.back_button.setFixedSize(30,34);self.back_button.setStyleSheet('padding:0;');self.back_button.setToolTip(tr('返回上一页'));self.back_button.setAccessibleName(tr('返回上一页'));heading_line.addWidget(self.back_button)
+        self.back_button=button('',self.go_back,glyph='back');self.back_button.setFixedSize(32,32);self.back_button.setStyleSheet('padding:0;');self.back_button.setToolTip(tr('返回上一页'));self.back_button.setAccessibleName(tr('返回上一页'));heading_line.addWidget(self.back_button)
         self.title=label('','heading');self.title.setMinimumWidth(0);self.title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred);heading_line.addWidget(self.title,1)
         self.brand_widget=QWidget();branding=row(self.brand_widget,0,8);branding.addWidget(label('Onion','heading'));branding.addWidget(label(LAUNCHER_VERSION,'pill'),0,Qt.AlignmentFlag.AlignVCenter);heading_line.addWidget(self.brand_widget);top.addWidget(window_controls(self.frame_controller));outer.addWidget(toolbar)
         lower=row(spacing=0);outer.addLayout(lower,1)
         side=NavigationSurface();side.setObjectName('sidebar');side.setMaximumWidth(220)
         self.sidebar=side
-        self.sidebar_body=column(side,0,0);self.sidebar_body.setSizeConstraint(self.sidebar_body.SizeConstraint.SetDefaultConstraint);self.nav={};self.account_button=None
+        self.sidebar_body=column(side,0,2);self.sidebar_body.setContentsMargins(0,8,0,10);self.sidebar_body.setSizeConstraint(self.sidebar_body.SizeConstraint.SetDefaultConstraint);self.nav={};self.account_button=None
         self.nav_motion=side.selection;self.sidebar_scheme=None
         self.sidebar_scroll=QScrollArea();self.sidebar_scroll.setWidgetResizable(True);self.sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.sidebar_scroll.setFixedWidth(220);self.sidebar_scroll.setMinimumHeight(0);self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -82,7 +82,8 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
             self.page_map[key]=page;self.stack.addWidget(page)
         self.status=FeedbackLabel();self.status.setContentsMargins(14,4,14,4);body.addWidget(self.status)
         self.task_strip=QWidget();strip=column(self.task_strip,10,5);info=row(spacing=8)
-        self.task_stage=label('','muted');info.addWidget(self.task_stage,1);self.task_amount=label('','muted');info.addWidget(self.task_amount)
+        self.task_stage=label('','muted');self.task_stage.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        info.addWidget(self.task_stage,1);self.task_amount=label('','muted');info.addWidget(self.task_amount)
         self.task_cancel=button(tr('取消'),self.cancel_active_task);info.addWidget(button(tr('任务中心'),lambda:self.open_task_center(),'soft','history'));info.addWidget(self.task_cancel);strip.addLayout(info)
         self.task_progress=QProgressBar();self.task_progress.setTextVisible(False);strip.addWidget(self.task_progress);body.addWidget(self.task_strip);self.task_strip.hide();self.active_task=None
         self.selector=QComboBox(self);self.selector.hide();self.selector.currentIndexChanged.connect(self.choose_version)
@@ -138,7 +139,7 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         self.sidebar_scheme=scheme
         clear(self.sidebar_body);nav=self.sidebar_body;self.nav={};self.account_button=None
         def heading(text):
-            item=label(text,'eyebrow');item.setContentsMargins(16,18,16,8);nav.addWidget(item);item.show()
+            item=label(text,'eyebrow');item.setContentsMargins(20,14 if nav.count() else 6,16,4);nav.addWidget(item);item.show()
         def entry(name,title,glyph,callback,subtitle=''):
             item=NavigationItem(title,glyph,callback,subtitle);nav.addWidget(item);item.show();self.nav[name]=item;return item
         if key=='versions':
@@ -147,7 +148,11 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         elif key=='instance' and self.selected_version:
             for name,title,glyph in [('game',tr('游戏设置'),'settings'),('auto',tr('自动安装'),'package'),('mods',tr('模组管理'),'package'),('resourcepacks',tr('资源包管理'),'grid'),('shaderpacks',tr('光影管理'),'world'),('worlds',tr('世界管理'),'world'),('schematics',tr('原理图管理'),'schematic'),('screenshots',tr('截图管理'),'image'),('logs',tr('运行日志'),'history')]:
                 item=entry(name,title,glyph,lambda k=name:self.open_instance_tab(k));item.setChecked(name==self.instance_tab)
-            nav.addStretch();entry('launch',tr('启动游戏'),'play',self.launch_selected);entry('folder',tr('浏览实例目录'),'folder',lambda:self.open_folder(self.repo.run_dir(self.selected_version)));entry('info',tr('管理'),'settings',lambda:self.open_instance_tab('info'))
+            nav.addStretch();entry('launch',tr('启动游戏'),'play',self.launch_selected)
+            folder=entry('folder',tr('浏览实例目录'),'folder',lambda:self.open_folder(self.repo.run_dir(self.selected_version)))
+            folder.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            folder.customContextMenuRequested.connect(lambda point:self.show_instance_folder_menu(folder,point))
+            entry('info',tr('管理'),'settings',lambda:self.open_instance_tab('info'))
         elif key=='tools':
             tools=[('skins',tr('皮肤管理'),'skin'),('seedmap',tr('种子地图'),'world')]
             if LAUNCHER_VERSION.endswith('-T'):tools.append(('services',tr('社团服务'),'tools'))
@@ -287,12 +292,22 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         picker=InstancePicker(self);self.dialogs.append(picker);picker.show_above(self.quick_button)
 
     def reload_versions(self,refresh_page=True):
-        repo=self.repo
+        from ..version import VersionError
+        repo=self.repo;self.version_scan+=1;request=self.version_scan
         def scan(job):
-            versions=repo.list_installed();return versions,{v:repo.loader_label(v) for v in versions}
+            versions=repo.list_installed();kinds={};base_versions={}
+            for vid in versions:
+                if job.cancel.is_set():break
+                try:
+                    resolved=repo.resolver.resolve(vid)
+                    base_versions[vid]=resolved.game_version
+                    kinds[vid]=repo.loader_label(vid,resolved=resolved)
+                except (OSError,ValueError,VersionError):
+                    kinds[vid]='未知'
+            return versions,kinds,base_versions
         def done(result):
-            if repo is not self.repo:return
-            self.versions,self.kinds=result
+            if repo is not self.repo or request!=self.version_scan:return
+            self.versions,self.kinds,self.base_versions=result
             overview=getattr(self,'_overview_target',None)
             if overview:
                 from ..storage import directory_key
@@ -309,7 +324,9 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
             self.game_libraries.remember(self.selected_version)
             if refresh_page and self.current_page!='settings':self.navigate(self.current_page,force=True)
             if overview:self.navigate(overview[2],force=True)
-        self.tasks.submit(scan,done,self.error)
+        def failed(error):
+            if repo is self.repo and request==self.version_scan:self.error(error)
+        self.tasks.submit(scan,done,failed)
 
     def choose_version(self,index):
         vid=self.selector.itemData(index)
@@ -426,6 +443,16 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
     def open_folder(self,path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).resolve())))
 
+    def show_instance_folder_menu(self,anchor,point):
+        vid=self.selected_version
+        if not vid:return
+        root=self.repo.run_dir(vid);menu=ActionMenu(anchor)
+        for title,path in ((tr('浏览实例目录'),root),(tr('存档文件夹'),self.repo.saves_dir(vid)),
+                           (tr('日志文件夹'),self.repo.logs_dir(vid)),(tr('崩溃报告文件夹'),root/'crash-reports')):
+            action=menu.addAction(title,lambda target=path:self.open_folder(target))
+            action.setEnabled(path.is_dir())
+        menu.exec(anchor.mapToGlobal(point))
+
     def error(self,error):
         from .i18n import message
         from .widgets import ErrorDialog
@@ -442,14 +469,14 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         task_repo=task_repo or self.repo
         record=self.task_history.begin(title,task_repo.game_dir,self.selected_version if task_instance is None else task_instance)
         if retry:self.task_history.retries[record['id']]=retry
-        self.active_task=dialog;self.task_strip.show();self.task_cancel.setEnabled(True);self.task_stage.setText(title+tr(' · 准备中…'));self.task_amount.setText('');self.task_progress.setRange(0,0)
+        self.active_task=dialog;self.task_strip.show();self.task_cancel.setEnabled(True);self.task_stage.setText(title+tr(' · 准备中…'));self.task_stage.setToolTip(self.task_stage.text());self.task_amount.setText('');self.task_progress.setRange(0,0)
         def progress(value):
             self.task_history.progress(record,value)
             dialog.update_progress(value)
             if self.active_task is not dialog:return
             if isinstance(value,str):
                 from .i18n import message
-                self.task_stage.setText(title+' · '+message(value));self.task_amount.setText('');self.task_progress.setRange(0,0)
+                self.task_stage.setText(title+' · '+message(value));self.task_stage.setToolTip(self.task_stage.text());self.task_amount.setText('');self.task_progress.setRange(0,0)
             elif isinstance(value,tuple) and len(value)==2:
                 completed,total=value
                 if total>0:
@@ -483,14 +510,20 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
 
     @Slot(int)
     def exited(self,code):
+        if self.launch_pending:
+            self.early_game_exit=code
+            return
+        if self.process is None:return
+        self.process=None;self.early_game_exit=None
         self.stop_offline_skin()
-        self.launch_pending=False
-        if self.started_at:
-            store=getattr(self,'running_instance_store',self.instances);store.load()
-            store.add_play_time(self.running_version,time.time()-self.started_at)
-            if store is not self.instances:self.instances.load()
+        if not self.started_at:return
+        store=getattr(self,'running_instance_store',self.instances);store.load()
+        store.add_play_time(self.running_version,time.time()-self.started_at)
+        if store is not self.instances:self.instances.load()
         self.started_at=0;self.status.setText(f"{tr('游戏已退出 · 代码 ')}{code}")
-        if self.config_obj.get('keep_launcher_open'):self.show();self.raise_()
+        if self.config_obj.get('keep_launcher_open'):
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.show();self.raise_();self.activateWindow()
         else:self.close()
 
     def closeEvent(self,event):

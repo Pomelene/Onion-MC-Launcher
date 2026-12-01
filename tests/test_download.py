@@ -7,6 +7,58 @@ from launcher.download import (DownloadCancelled, DownloadError, DownloadJob,
 from tests.harness import FakeServer, temp_workspace
 
 
+def test_direct_json_accepts_gzip_and_reuses_proxy_probe():
+    import gzip
+    import io
+    from unittest.mock import Mock, patch
+    downloader=Downloader()
+    def response(req,timeout):
+        assert req.get_header('Accept-encoding')=='gzip'
+        stream=io.BytesIO(gzip.compress(b'{"ok":true}'))
+        stream.headers={'Content-Encoding':'gzip'}
+        return stream
+    opener=Mock()
+    opener.open.side_effect=response
+    with patch('urllib.request.getproxies',return_value={}) as detect, patch('urllib.request.build_opener',return_value=opener):
+        for _ in range(3):
+            assert downloader.fetch_json('https://example.com/catalog')=={'ok':True}
+        detect.assert_called_once()
+
+
+def test_pinned_download_switches_source_after_one_direct_timeout():
+    import io
+    from unittest.mock import Mock, patch
+    data=b'complete payload'
+    response=io.BytesIO(data[4:]);response.status=206
+    response.headers={'Content-Range':f'bytes 4-{len(data)-1}/{len(data)}'}
+    opener=Mock();opener.open.side_effect=[TimeoutError(),response]
+    downloader=Downloader(use_system_proxy=False)
+    with temp_workspace() as root, patch.object(downloader,'_opener',return_value=opener):
+        path=root/'mod.jar'
+        path.with_suffix('.jar.part').write_bytes(data[:4])
+        job=DownloadJob('https://mirror.example/mod.jar',path,size=len(data),
+                        sha1=hashlib.sha1(data).hexdigest(),fallback_urls=('https://official.example/mod.jar',))
+        assert downloader.download_one(job) and path.read_bytes()==data
+        assert [call.args[0].full_url for call in opener.open.call_args_list]==[job.url,*job.fallback_urls]
+        assert opener.open.call_args.args[0].get_header('Range')=='bytes=4-'
+
+
+def test_verified_complete_partial_can_finish_offline():
+    from unittest.mock import patch
+    data=b'complete download'
+    with temp_workspace() as root:
+        target=root/'pack.zip'
+        target.write_bytes(b'x'*len(data))
+        target.with_suffix('.zip.part').write_bytes(data)
+        downloader=Downloader()
+        job=DownloadJob('https://example.com/pack.zip',target,size=len(data),
+                        sha512=hashlib.sha512(data).hexdigest())
+        with patch.object(downloader,'_opener',side_effect=AssertionError('unexpected network request')):
+            assert downloader.download_one(job)
+            assert target.read_bytes()==data
+            assert downloader.download_one(job)
+
+
 def test_anonymous_https_retries_direct_after_system_proxy_failure():
     import io
     from unittest.mock import Mock, patch

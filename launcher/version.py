@@ -151,8 +151,14 @@ class VersionResolver:
         if not p.exists():
             raise VersionNotFound(version_id)
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
+            profile = json.loads(p.read_text(encoding="utf-8-sig"))
+            if not isinstance(profile, dict):
+                raise VersionError(f"版本配置必须是 JSON 对象：{p}")
+            parent = profile.get("inheritsFrom")
+            if parent is not None and not isinstance(parent, str):
+                raise VersionError(f"无效的父版本：{p}")
+            return profile
+        except (json.JSONDecodeError, UnicodeError) as e:
             raise VersionError(f"版本 JSON 损坏: {p}: {e}") from e
 
     def resolve(self, version_id: str, features: Optional[dict] = None) -> ResolvedVersion:
@@ -206,7 +212,7 @@ class VersionResolver:
         for data in reversed(chain):
             args = data.get("arguments")
             if isinstance(args, dict):
-                has_arguments = True
+                has_arguments = has_arguments or "game" in args
                 rv.jvm_args += _resolve_arguments(args.get("jvm"), features)
                 rv.game_args += _resolve_arguments(args.get("game"), features)
         if not has_arguments:

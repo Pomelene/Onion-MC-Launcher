@@ -117,7 +117,8 @@ def install_selected(repo,vid,entries,job=None):
                 continue
             stage.mkdir(parents=True,exist_ok=True);incoming=child(stage,target.name)
             if job:job.emit('下载 '+target.name)
-            repo.downloader.download_one(DownloadJob(file['url'],incoming,sha1=digest,size=file['size'],cancel_event=job.cancel if job else None))
+            repo.downloader.download_one(DownloadJob(file['url'],incoming,sha1=digest,
+                sha512=(file.get('hashes') or {}).get('sha512'),size=file['size'],cancel_event=job.cancel if job else None))
             if not incoming.is_file() or incoming.stat().st_size!=file['size'] or mod_sha1(incoming)!=digest:raise ValueError('下载校验失败：'+target.name)
             _cancel(job);assert_mods_idle(repo,vid)
             if source and mod_sha1(source)!=expected:raise ValueError('下载期间原模组发生变化：'+source.name)

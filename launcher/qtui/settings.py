@@ -38,16 +38,20 @@ class SettingsEditor(QWidget):
         self.stack=QStackedWidget();layout.addWidget(self.stack,1);self.tabs=[]
         self.tab_names={};self.game_body=None
         if flat:
-            scope=QWidget();scope_body=column(scope,0,6)
-            self.specific=QCheckBox(tr('仅为当前实例启用独立设置'));self.specific.setChecked(bool(self.values))
-            scope_body.addWidget(self.specific)
+            scope=QWidget();scope.setObjectName('settingsSection');scope_body=column(scope,16,8)
+            scope_head=row(spacing=12)
+            scope_title=label(tr('仅为当前实例启用独立设置'),'settingTitle')
+            self.specific=ToggleSwitch();self.specific.setAccessibleName(tr('仅为当前实例启用独立设置'));self.specific.setChecked(bool(self.values))
+            scope_title.mousePressEvent=lambda event:self.specific.click() if event.button()==Qt.MouseButton.LeftButton else None
+            scope_head.addWidget(scope_title,1);scope_head.addWidget(self.specific)
+            scope_body.addLayout(scope_head)
             self.scope_description=label('','muted',True);scope_body.addWidget(self.scope_description)
             self.global_settings_button=button(tr('设置 → 全局游戏设置'),self.open_global_settings,'soft','settings')
             scope_body.addWidget(self.global_settings_button,0,Qt.AlignmentFlag.AlignLeft)
             outer.insertWidget(0,scope)
         def tab(title,glyph):
             if (flat or title in (tr('游戏与窗口'),tr('高级参数'))) and self.game_body is not None:return self.game_body
-            page=Page();index=self.stack.addWidget(page)
+            page=Page();page.body.setContentsMargins(0,0,10,0);index=self.stack.addWidget(page)
             self.tab_names[title]=index
             item=button(title,lambda:self.select_tab(index),'nav',glyph);item.setCheckable(True)
             nav.addWidget(item);self.tabs.append(item)
@@ -311,17 +315,17 @@ class SettingsEditor(QWidget):
         self.add(card,key,title,description,field,holder)
 
     def number_holder(self,key,field,unit,slider=None):
-        holder=QWidget();holder.setObjectName('numberEditor');holder.setMinimumWidth(320);holder.setMaximumWidth(420)
+        holder=QWidget();holder.setObjectName('numberEditor');holder.setMinimumWidth(310);holder.setMaximumWidth(400)
         line=row(holder,0,8)
         if slider is not None:line.addWidget(slider,1)
         else:line.addStretch(1)
         if key=='download_speed_limit':
-            hint=label('','muted');hint.setFixedWidth(60);self.number_hints[key]=hint;line.addWidget(hint)
+            hint=label('','muted');hint.setFixedWidth(56);hint.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter);self.number_hints[key]=hint;line.addWidget(hint)
             def update_hint(value):hint.setText(tr('不限速') if value==0 else '')
             field.valueChanged.connect(update_hint);update_hint(field.value())
         field.setSuffix('');field.setSpecialValueText('');field.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        field.setAlignment(Qt.AlignmentFlag.AlignRight);field.setFixedWidth(96);line.addWidget(field)
-        caption=label(unit,'muted');caption.setFixedWidth(48);caption.setAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter)
+        field.setAlignment(Qt.AlignmentFlag.AlignRight);field.setFixedWidth(94);line.addWidget(field)
+        caption=label(unit,'muted');caption.setFixedWidth(44 if len(unit)>3 else 28);caption.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
         line.addWidget(caption);self.unit_labels[key]=caption;self.numeric_holders[key]=holder
         return holder
 

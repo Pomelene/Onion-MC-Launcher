@@ -35,7 +35,7 @@ class ContentBrowser(QWidget):
         self.request_id=0;self.loading=False;self.page_number=0;self.total=0;self.target_vid='';self.last_search=None
         self.initialized=False;self.search_job=None;self.categories_loaded=False;self.categories_loading=False
         self.search_timer=QTimer(self);self.search_timer.setSingleShot(True);self.search_timer.setInterval(350);self.search_timer.timeout.connect(lambda:self.search(0))
-        body=column(self,20,10)
+        body=column(self,0,10);body.setContentsMargins(24,18,24,16)
         toolbar=row(spacing=8);self.source=ChoiceComboBox();self.source.addItem('Modrinth','modrinth');self.source.addItem('CurseForge','curseforge');self.source.setMaximumWidth(150);self.source.setAccessibleName(tr('下载源'));toolbar.addWidget(self.source)
         self.target=ChoiceComboBox();self.target.setMinimumWidth(130);self.target.setMaximumWidth(250);self.target.setAccessibleName(tr('安装到实例'))
         self.query=QLineEdit();self.query.setPlaceholderText(tr('搜索')+' '+tr(TITLES[kind]));self.query.setToolTip(tr('支持名称、关键词和常用中文别名；按回车搜索'));self.query.setClearButtonEnabled(True);toolbar.addWidget(self.query,2)
@@ -61,8 +61,9 @@ class ContentBrowser(QWidget):
         filters.addWidget(self.sort,1,1)
         self.reset=icon_button(tr('恢复默认筛选'),self.reset_filters,'refresh');filters.addWidget(self.reset,0,2);filters.setColumnStretch(0,1);filters.setColumnStretch(1,1)
         self.summary=label('','muted');self.summary.hide()
-        self.results=Page();self.results.body.setSpacing(0);body.addWidget(self.results,1)
+        self.results=Page();self.results.body.setSpacing(4);body.addWidget(self.results,1)
         self.footer=QWidget();footer=row(self.footer,0,8);self.message=label('','muted');footer.addWidget(self.message,1)
+        self.retry_page=None;self.retry_button=button(tr('重试'),self.retry_search,glyph='refresh');self.retry_button.hide();footer.addWidget(self.retry_button)
         self.previous=icon_button(tr('上一页'),lambda:self.search(self.page_number-1),'back');self.next=icon_button(tr('下一页'),lambda:self.search(self.page_number+1),'arrow');footer.addWidget(self.previous)
         self.page_label=label('1 / 1','muted');footer.addWidget(self.page_label);footer.addWidget(self.next);body.addWidget(self.footer)
         self.query.returnPressed.connect(lambda:self.search(0));self.target.currentIndexChanged.connect(self.target_changed)
@@ -152,7 +153,7 @@ class ContentBrowser(QWidget):
     def invalidate_search(self,*args):
         self.search_timer.stop();self.request_id+=1;self.loading=False;self.go.setEnabled(True)
         if self.search_job:self.search_job.cancel_job();self.search_job=None
-        self.last_search=None;self.message.setText('');self.update_paging()
+        self.last_search=None;self.retry_page=None;self.message.setText('');self.message.setToolTip('');self.update_paging()
 
     def empty(self):
         clear(self.results.body);self.total=0;self.page_number=0
@@ -164,7 +165,11 @@ class ContentBrowser(QWidget):
         self.previous.setEnabled(not self.loading and self.last_search is not None and self.page_number>0)
         self.next.setEnabled(not self.loading and self.last_search is not None and (self.page_number+1)*self.PAGE_SIZE<self.total)
         for control in (self.previous,self.next,self.page_label):control.setVisible(pages>1)
+        self.retry_button.setVisible(self.retry_page is not None)
         self.footer.setVisible(pages>1 or bool(self.message.text()))
+
+    def retry_search(self):
+        if self.retry_page is not None:self.search(self.retry_page)
 
     def search(self,page=0):
         self.search_timer.stop();self.initialized=True
@@ -172,7 +177,7 @@ class ContentBrowser(QWidget):
         query=(text,self.game.text().strip(),self.loader.currentData() if self.loader.isEnabled() else '',self.target_vid,self.category.currentData() or '',self.sort.currentData() or 'relevance',self.source.currentData())
         if query!=self.last_search:page=0;self.empty()
         if self.search_job:self.search_job.cancel_job()
-        page=max(0,page);self.request_id+=1;request=self.request_id;self.loading=True;self.go.setEnabled(False);self.message.setText(tr('正在搜索…'));self.message.setToolTip('');self.update_paging()
+        page=max(0,page);self.request_id+=1;request=self.request_id;self.loading=True;self.retry_page=None;self.go.setEnabled(False);self.message.setText(tr('正在搜索…'));self.message.setToolTip('');self.update_paging()
         def done(data):
             if not isValid(self) or request!=self.request_id:return
             self.search_job=None;self.loading=False;self.go.setEnabled(True);self.last_search=query;self.page_number=page
@@ -199,7 +204,7 @@ class ContentBrowser(QWidget):
                 actions=row();actions.addStretch();actions.addWidget(button(tr('切换下载源'),self.switch_source,'soft'));actions.addStretch();self.results.body.addLayout(actions)
                 self.message.setText('')
             else:
-                self.message.setText(tr('搜索失败，点击搜索重试'));self.message.setToolTip(str(error))
+                self.retry_page=page;self.message.setText(tr('搜索失败'));self.message.setToolTip(str(error))
             self.update_paging()
         from ..catalog import search
         self.query.setToolTip(tr('搜索：')+search_terms(self.kind,text) if search_terms(self.kind,text)!=text else tr('支持名称、关键词和常用中文别名；按回车搜索'))

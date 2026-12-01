@@ -8,6 +8,7 @@
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -18,7 +19,7 @@ from .natives import extract_all_natives, extract_all_natives_from
 from .rules import os_name
 from .safety import child, contained, recycle, write_text
 from .sources import MOJANG, MOJANG_MANIFEST, DownloadSource, make_source
-from .version import (ResolvedVersion, VersionEntry, VersionManifest,
+from .version import (ResolvedVersion, VersionEntry, VersionError, VersionManifest,
                       VersionNotFound, VersionResolver)
 
 #: 进度回调：(阶段文字) / (已完成, 总数)
@@ -235,15 +236,40 @@ class GameRepository:
     def fetch_manifest(self, force: bool = False) -> VersionManifest:
         if self._manifest is not None and not force:
             return self._manifest
+        cached = None
+        cache = None
         try:
-            data = self.downloader.fetch_json(self.source.version_manifest_url())
-        except DownloadError:
-            # 镜像清单不可用时回退官方
-            if self.source.name != MOJANG:
-                data = self.downloader.fetch_json(MOJANG_MANIFEST)
-            else:
+            cache = self.cache_path('manifests', self.source.name + '.json')
+            stat = cache.stat()
+            if stat.st_size <= 8*1024**2:
+                cached = VersionManifest(json.loads(cache.read_text(encoding='utf-8')))
+                if not cached.versions:
+                    cached = None
+                if cached and not force and 0 <= time.time()-stat.st_mtime < 900:
+                    self._manifest = cached
+                    return cached
+        except (OSError, ValueError, AttributeError, TypeError):
+            cached = None
+        from .download import DownloadCancelled
+        urls = dict.fromkeys((self.source.version_manifest_url(), MOJANG_MANIFEST))
+        for url in urls:
+            try:
+                data = self.downloader.fetch_json(url)
+                manifest = VersionManifest(data)
+                if not manifest.versions:
+                    raise ValueError('游戏版本目录为空')
+                break
+            except DownloadCancelled:
                 raise
-        self._manifest = VersionManifest(data)
+            except (DownloadError, ValueError, TypeError, AttributeError):
+                if url == MOJANG_MANIFEST:
+                    if cached and not force:return cached
+                    raise
+        if cache is not None:
+            from .storage import _write
+            try:_write(cache,data)
+            except OSError:pass
+        self._manifest = manifest
         return self._manifest
 
     def list_installed(self) -> list[str]:
@@ -258,16 +284,16 @@ class GameRepository:
         return {"id": version_id, "type": data.get("type", "unknown"),
                 "release_time": data.get("releaseTime", "")}
 
-    def loader_label(self, version_id: str) -> str:
+    def loader_label(self, version_id: str, *, resolved: Optional[ResolvedVersion] = None) -> str:
         from .modpack import _detect_loader
         try:
-            resolved = self.resolver.resolve(version_id)
+            resolved = resolved or self.resolver.resolve(version_id)
             if any(lib.name.lower().startswith("optifine:") for lib in resolved.libraries):
                 return "OptiFine"
-            name, _version = _detect_loader(self, version_id)
+            name, _version = _detect_loader(self, version_id, resolved=resolved)
             return {"fabric": "Fabric", "legacyfabric":"Legacy Fabric", "liteloader":"LiteLoader", "quilt": "Quilt", "forge": "Forge",
                     "neoforge": "NeoForge"}.get(name, "原版")
-        except (OSError, ValueError):
+        except (OSError, ValueError, VersionError):
             return "未知"
 
     # ------------------------------------------------------------------ 安装
@@ -574,11 +600,13 @@ class GameRepository:
     # ------------------------------------------------------------------ 校验/删除
 
     def verify(self, version_id: str, features: Optional[dict] = None,
-               deep: bool = False) -> list[str]:
+               deep: bool = False, cancel=None) -> list[str]:
         """检查安装完整性，返回问题列表（空列表表示完整）。
 
         deep=True 时额外做 SHA-1 校验（客户端 jar 与依赖库），可检出损坏文件。
         """
+        from .download import DownloadCancelled
+        self.invalidate_library_cache()
         problems: list[str] = []
         try:
             rv = self.resolver.resolve(version_id, features)
@@ -592,6 +620,8 @@ class GameRepository:
             if want and jar.parent.name == (rv.client_version_id or rv.id) and sha1_of(jar) != want:
                 problems.append(f"客户端 jar 损坏：{jar.name}")
         for lib in rv.libraries:
+            if cancel is not None and cancel.is_set():
+                raise DownloadCancelled('已取消校验')
             if not lib.matches(features):
                 continue
             p, origin = self.resolve_library_file(lib)

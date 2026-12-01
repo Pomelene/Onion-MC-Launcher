@@ -1,9 +1,27 @@
 # -*- coding: utf-8 -*-
 """崩溃报告解析与定位。"""
 
+import codecs
+import locale
 import re
 from pathlib import Path
 from typing import Optional
+
+
+def _utf16_encoding(prefix):
+    if prefix.startswith(codecs.BOM_UTF16_LE):return 'utf-16-le'
+    if prefix.startswith(codecs.BOM_UTF16_BE):return 'utf-16-be'
+    return None
+
+
+def decode_log(data, *, encoding=None):
+    encoding=encoding or _utf16_encoding(data)
+    if encoding:
+        return data.decode(encoding,'replace').removeprefix('\ufeff')
+    try:
+        return data.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return data.decode(locale.getencoding(),'replace')
 
 
 def _report_text(path):
@@ -11,13 +29,22 @@ def _report_text(path):
     with Path(path).open('rb') as stream:
         size=stream.seek(0,2);stream.seek(0)
         head=stream.read(3*1024**2)
+        encoding=_utf16_encoding(head)
         if size>4*1024**2:
-            if not head.endswith(b'\n'):head=head.rpartition(b'\n')[0]+b'\n'
-            stream.seek(-1024**2-1,2);previous=stream.read(1);tail=stream.read(1024**2)
-            if previous!=b'\n':tail=tail.partition(b'\n')[2]
-            data=head+b'\n[report middle omitted]\n'+tail
-        else:data=head+stream.read(1024**2)
-    return data.decode('utf-8','replace')
+            width=2 if encoding else 1
+            offset=(size-1024**2)//width*width
+            newline='\n'.encode(encoding or 'ascii')
+            stream.seek(offset-width);previous=stream.read(width);tail=stream.read(1024**2)
+            # Avoid treating a truncated multibyte line as legacy text.
+            if not encoding:
+                if not head.endswith(newline):head=head.rpartition(newline)[0]+newline
+                if previous!=newline:tail=tail.partition(newline)[2]
+            header=decode_log(head,encoding=encoding)
+            footer=decode_log(tail,encoding=encoding)
+            if encoding and not header.endswith('\n'):header=header.rpartition('\n')[0]+'\n'
+            if encoding and previous!=newline:footer=footer.partition('\n')[2]
+            return header+'\n[report middle omitted]\n'+footer
+        return decode_log(head+stream.read(1024**2),encoding=encoding)
 
 
 def parse_crash(path: Path, *, text=None) -> dict:
@@ -238,9 +265,14 @@ def reports(run_dir):
             from .safety import contained
             contained(path,root)
             with path.open('rb') as source:
-                offset=max(0,path.stat().st_size-2*1024**2);source.seek(offset);raw=source.read(2*1024**2)
-                if offset:raw=raw.partition(b'\n')[2]
-                sample=redact(raw.decode('utf-8','replace'))
+                encoding=_utf16_encoding(source.read(2))
+                offset=max(0,source.seek(0,2)-2*1024**2)
+                if encoding:offset-=offset%2
+                source.seek(offset);raw=source.read(2*1024**2)
+                if offset and not encoding:raw=raw.partition(b'\n')[2]
+                sample=decode_log(raw,encoding=encoding)
+                if offset and encoding:sample=sample.partition('\n')[2]
+                sample=redact(sample)
         except OSError:continue
         # Generic mentions of a renderer or a mod are not evidence of a crash.
         for rule in RULES:

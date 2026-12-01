@@ -129,8 +129,8 @@ def window_controls(controller):
     window = controller.window
     panel = QWidget()
     layout = QHBoxLayout(panel)
-    layout.setContentsMargins(0,0,7,0)
-    layout.setSpacing(0)
+    layout.setContentsMargins(0,0,8,0)
+    layout.setSpacing(2)
     controls = {}
     actions = [('minimize',tr('最小化'),window.showMinimized),
                ('maximize',tr('最大化'),controller.toggle_maximize)] if controller.allow_maximize else []
@@ -138,7 +138,7 @@ def window_controls(controller):
     for glyph, text, callback in actions:
         control = button('',callback,glyph=glyph)
         control.setObjectName('windowClose' if glyph=='close' else 'windowControl')
-        control.setFixedSize(42,36)
+        control.setFixedSize(40,32)
         control.setToolTip(text)
         control.setAccessibleName(text)
         layout.addWidget(control)

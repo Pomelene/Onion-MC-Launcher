@@ -15,12 +15,12 @@ class Pages:
     def build_home(self):
         body=self.page('home');canvas=HomeCanvas(self.config_obj.get('background_image') or '',config=self.config_obj)
         self.home_canvas=canvas
-        overlay=column(canvas,40,12)
-        hero=column(spacing=12)
+        overlay=column(canvas,0,12);overlay.setContentsMargins(44,32,36,36)
+        hero=column(spacing=8)
         self.welcome_large=WelcomeLine(True);self.welcome_small=WelcomeLine()
         hero.addWidget(self.welcome_large);hero.addWidget(self.welcome_small);self.update_home_welcome()
-        overlay.addSpacing(44);overlay.addLayout(hero);overlay.addStretch()
-        bottom=row(spacing=20);bottom.addStretch()
+        overlay.addSpacing(32);overlay.addLayout(hero);overlay.addStretch()
+        bottom=row(spacing=16);bottom.addStretch()
         from .launch_control import LaunchControl
         start=LaunchControl(self.launch_selected,self.quick_select)
         self.launch_button=start.launch;self.quick_button=start.quick;bottom.addWidget(start)
@@ -69,15 +69,13 @@ class Pages:
         def render():
             self.library_query=query.text();self.library_kind=kinds.currentIndex();self.library_sort=sort.currentIndex();tree.clear();text=query.text().strip().lower()
             self.library_favorites_only=bool(favorites.currentIndex());self.library_tag=tags.currentData() or ''
-            versions=[v for v in self.versions if (kinds.currentIndex()==0 or tr(self.kinds.get(v))==kinds.currentText()) and text in (v+' '+self.instances.display_name(v)+' '+self.instances.get(v).group+' '+' '.join(self.instances.get(v).tags)).lower()]
+            versions=[v for v in self.versions if (kinds.currentIndex()==0 or tr(self.kinds.get(v))==kinds.currentText()) and text in (v+' '+self.base_versions.get(v,'')+' '+self.instances.display_name(v)+' '+self.instances.get(v).group+' '+' '.join(self.instances.get(v).tags)).lower()]
             versions=[v for v in versions if (not self.library_favorites_only or self.instances.get(v).favorite) and (not self.library_tag or self.library_tag in self.instances.get(v).tags)]
             versions.sort(key=(lambda v:self.instances.display_name(v).lower()) if sort.currentIndex()==0 else (lambda v:self.instances.get(v).last_played) if sort.currentIndex()==1 else (lambda v:self.instances.get(v).play_seconds),reverse=sort.currentIndex()!=0)
             versions.sort(key=lambda v:not self.instances.get(v).favorite)
             for vid in versions:
                 meta=self.instances.get(vid)
-                try:game=self.repo.resolver.resolve(vid).game_version
-                except Exception:game=''
-                detail=' · '.join(v for v in (game,self.kinds.get(vid,tr('原版')),meta.group,*meta.tags) if v)
+                detail=' · '.join(v for v in (self.base_versions.get(vid,''),tr(self.kinds.get(vid,'原版')),meta.group,*meta.tags) if v)
                 item=QTreeWidgetItem([meta.display_name,'','']);item.setData(0,DETAIL_ROLE,detail);item.setData(0,Qt.ItemDataRole.UserRole,vid);item.setToolTip(0,vid+'\n'+detail+'\n'+meta.last_played_text())
                 if meta.icon:
                     icon_path=Path(meta.icon);icon_path=icon_path if icon_path.is_absolute() else self.root/icon_path
@@ -172,17 +170,28 @@ class Pages:
         self.show_subpage(ProjectVersions(self,project_id,title,kind,game,loader,vid))
 
     def load_catalog_icon(self,item,url):
+        from collections import OrderedDict
         from shiboken6 import isValid
+        if not url.startswith('https://'):return
+        if not hasattr(self,'catalog_icons'):self.catalog_icons=OrderedDict()
+        if url in self.catalog_icons:
+            self.catalog_icons.move_to_end(url);item.set_artwork(self.catalog_icons[url]);return
         def work(job):
             from ..network import secure_open
             from .content_icons import MAX_ICON_BYTES
-            if not url.startswith('https://'):return b''
+            if job.cancel.is_set():return b''
             from urllib.request import Request
             with secure_open(Request(url,headers={'User-Agent':'OnionMinecraftLauncher'}),timeout=8) as response:data=response.read(MAX_ICON_BYTES+1)
             return data if len(data)<=MAX_ICON_BYTES else b''
-        self.tasks.submit(work,lambda data:item.set_artwork(data) if isValid(item) else None,lambda error:None)
+        def done(data):
+            if data and len(data)<=128*1024:
+                self.catalog_icons[url]=data
+                if len(self.catalog_icons)>48:self.catalog_icons.popitem(last=False)
+            if data and isValid(item):item.set_artwork(data)
+        job=self.tasks.submit(work,done,lambda error:None,artwork=True)
+        item.destroyed.connect(job.cancel_job)
 
-    def install_project(self,project_id,kind,game,loader,version_id=None,release_id=None,*,release_entry=None,reviewed_plan=None):
+    def install_project(self,project_id,kind,game,loader,version_id=None,release_id=None,*,release_entry=None,reviewed_plan=None,project_title=''):
         vid=self.selected_version if version_id is None else version_id
         if not vid and kind!='modpack':self.error(tr('请先选择一个游戏实例。'));return
         repo=self.repo;run=repo.run_dir(vid) if vid else repo.game_dir
@@ -218,7 +227,8 @@ class Pages:
             return None
         def start():
             if self.repo is not repo:self.error(tr('游戏目录已切换，请回到原目录重新安装'));return
-            return self.task(tr('安装内容'),work,lambda installed:self.installed(installed) if installed else self.status.setText(tr('内容已安装')),retry=start if reviewed_plan is None else None,task_repo=repo,task_instance=vid)
+            title=tr('安装内容')+(' · '+project_title if project_title else '')
+            return self.task(title,work,lambda installed:self.installed(installed) if installed else self.status.setText(tr('内容已安装')),retry=start if reviewed_plan is None else None,task_repo=repo,task_instance=vid)
         return start()
 
     def build_mods(self,content_kind='mods'):
@@ -231,8 +241,8 @@ class Pages:
             tabs.addWidget(button(tr('检查并更新'),lambda:self.update_mods(vid),glyph='refresh'))
         tabs.addWidget(button(tr('打开目录'),lambda:self.open_folder(self.repo.run_dir(vid)/content_kind),glyph='folder'));tabs.addWidget(button(tr('搜索安装'),lambda:self.open_content_download(content_kind),'soft','search'));body.addLayout(tabs)
         query=QLineEdit();query.setPlaceholderText(tr('搜索'));tabs.addWidget(query,1)
-        holder=QWidget();results=column(holder,0,0);body.addWidget(holder)
-        visible_rows=[]
+        holder=QWidget();results=column(holder,0,4);body.addWidget(holder)
+        repo=self.repo;visible_rows=[];scan_job=None
         def filter_rows():
             text=query.text().strip().casefold()
             for widget,content,_state in visible_rows:widget.setVisible(text in content)
@@ -251,15 +261,22 @@ class Pages:
             self.task(tr('批量')+verb+tr('模组'),work,lambda count:(self.status.setText(f"{tr('已')}{verb} {count}{tr(' 个模组')}"),refresh()),task_repo=repo,task_instance=vid)
         if content_kind=='mods':tabs.addWidget(menu_button(lambda:[(tr('启用搜索结果'),lambda:batch(True)),(tr('停用搜索结果'),lambda:batch(False))],tr('批量操作')))
         def refresh():
-            key=kind.currentData();path=self.repo.run_dir(vid)/key;clear(results);results.addWidget(label(tr('正在读取内容…'),'muted'))
+            nonlocal scan_job
+            if scan_job:scan_job.cancel_job()
+            key=kind.currentData();path=repo.run_dir(vid)/key;clear(results);visible_rows.clear()
+            results.addWidget(label(tr('正在读取内容…'),'muted'))
             def scan(job):
                 from ..mods import scan_mods,scan_resourcepacks,scan_shaderpacks
                 from .content_icons import read_content_icon
                 items={'mods':scan_mods,'resourcepacks':scan_resourcepacks,'shaderpacks':scan_shaderpacks}[key](path) if path.exists() else []
                 items.sort(key=lambda i:(i.name.casefold(),i.path.name.casefold(),i.path.name))
-                return [(info,read_content_icon(info.path)) for info in items]
+                rows=[]
+                for info in items:
+                    if job.cancel.is_set():break
+                    rows.append((info,read_content_icon(info.path)))
+                return rows
             def done(items):
-                if self.page_seq.get('mods')!=seq or kind.currentData()!=key:return
+                if submitted is not scan_job or submitted.cancel.is_set() or self.page_seq.get('mods')!=seq or kind.currentData()!=key:return
                 clear(results);visible_rows.clear()
                 if not items:results.addWidget(Empty(tr('尚未添加内容'),tr('为当前实例下载适配的模组、资源包或光影。'),'package',tr('搜索安装'),lambda:self.open_content_download(content_kind)));return
                 for info,artwork in items:
@@ -274,7 +291,10 @@ class Pages:
                     item.action(tr('移入恢复中心'),lambda s=state:self.remove_content(s[0].path,vid,refresh),'trash','danger')
                     results.addWidget(item);visible_rows.append((item,(title+' '+detail+' '+getattr(info,'mod_id','')+' '+info.path.name).casefold(),state))
                 filter_rows()
-            self.tasks.submit(scan,done,self.error)
+            def failed(error):
+                if scan_job is submitted and self.page_seq.get('mods')==seq and repo is self.repo:
+                    clear(results);results.addWidget(Empty(tr('操作未完成'),str(error),'package',tr('重试'),refresh))
+            scan_job=submitted=self.tasks.submit(scan,done,failed)
         tabs.insertWidget(0,button(tr('刷新'),refresh,glyph='history'));kind.currentIndexChanged.connect(refresh);refresh()
 
     def toggle_mod(self,state,vid,item):
@@ -305,7 +325,10 @@ class Pages:
     def build_worlds(self):
         body=self.page('worlds');seq=self.page_seq['worlds'];vid=self.selected_version
         if not vid:body.addWidget(Empty(tr('先选择一个游戏实例'),tr('选择实例后查看它的世界存档。'),'world',tr('选择实例'),lambda:self.navigate('versions')));return
-        actions=row();actions.addWidget(label(str(self.repo.saves_dir(vid)),'muted'),1);actions.addWidget(button(tr('恢复备份'),self.restore_world,'soft'));body.addLayout(actions)
+        repo=self.repo;saves=repo.saves_dir(vid)
+        actions=row()
+        folder=button(tr('存档文件夹'),lambda:self.open_folder(saves),glyph='folder');folder.setEnabled(saves.is_dir());folder.setToolTip(str(saves));actions.addWidget(folder)
+        actions.addStretch();actions.addWidget(button(tr('恢复备份'),self.restore_world,'soft'));body.addLayout(actions)
         holder=QWidget();results=column(holder);body.addWidget(holder);results.addWidget(label(tr('正在读取世界存档…'),'muted'))
         from ..worlds import list_worlds
         def done(worlds):
@@ -317,7 +340,7 @@ class Pages:
                 line.addWidget(button(tr('打开目录'),lambda w=world:self.open_folder(w.dir),glyph='folder'));line.addWidget(button(tr('备份'),lambda w=world:self.backup_world(w,vid),'soft'))
                 line.addWidget(menu_button(lambda w=world:[(tr('数据包管理'),lambda:self.manage_datapacks(w,vid)),(tr('导出世界'),lambda:self.export_world(w,vid))]))
                 line.addWidget(button(tr('移除'),lambda w=world:self.remove_content(w.dir,vid,lambda:self.navigate('worlds',force=True)),'danger'));card.body.addLayout(line);results.addWidget(card)
-        self.tasks.submit(lambda job:list_worlds(self.repo.saves_dir(vid)),done,self.error)
+        self.tasks.submit(lambda job:list_worlds(saves),done,self.error)
 
     def backup_world(self,world,vid):
         from ..worlds import backup_world

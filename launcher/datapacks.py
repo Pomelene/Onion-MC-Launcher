@@ -25,7 +25,7 @@ def _metadata(path):
                 info=archive.getinfo('pack.mcmeta')
                 if info.file_size>256*1024:return ''
                 data=json.loads(archive.read(info).decode('utf-8-sig'))
-        pack=data.get('pack',{})
+        pack=data.get('pack',{}) if isinstance(data,dict) else {}
         value=pack.get('description','') if isinstance(pack,dict) else ''
         if isinstance(value,dict):value=value.get('text','')
         return ' '.join(str(value).split())[:240] if isinstance(value,str) else ''

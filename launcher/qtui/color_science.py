@@ -63,6 +63,11 @@ def readable(color,background,minimum=4.5):
     return '#000000' if target==0 else '#ffffff'
 
 
+def on_accent(accent):
+    """Choose dark or light ink by perceptual luminance so saturated accents stay crisp."""
+    return '#1d1726' if luminance(accent)>.36 else '#ffffff'
+
+
 @lru_cache(maxsize=96)
 def palette(seed,mode,style):
     light,a,b=lab(channels(seed));hue=math.atan2(b,a);chroma=math.hypot(a,b)
@@ -71,18 +76,23 @@ def palette(seed,mode,style):
     if style=='fruit_salad':hue-=math.pi/3
     if style=='rainbow':hue+=math.pi/3
     dark=mode=='dark';neutral=min(.025,chroma*.17)
-    base=tone_color(.18 if dark else .975,neutral,hue)
-    surface=tone_color(.235 if dark else .998,neutral,hue)
+    base=tone_color(.175 if dark else .976,neutral,hue)
+    surface=tone_color(.225 if dark else .998,neutral,hue)
     accent=tone_color(.82 if dark else .46,chroma,hue)
     if style=='fidelity':accent=seed
     accent=readable(accent,base,3.)
-    text=readable(tone_color(.94 if dark else .23,.015,hue),surface)
-    muted=readable(tone_color(.73 if dark else .47,.025,hue),surface)
+    text=readable(tone_color(.945 if dark else .22,.014,hue),surface)
+    muted=readable(tone_color(.72 if dark else .48,.022,hue),surface)
     return {'base':base,'surface':surface,'text':text,'muted':muted,'icon':muted,
-            'selected_text':readable(accent,surface),'disabled':tone_color(.5 if dark else .65,.02,hue),
-            'track':tone_color(.36 if dark else .82,neutral,hue),
-            'thumb':text,'check':'#253047','hover':accent,'accent':accent,
-            'container':tone_color(.32 if dark else .90,min(.07,chroma),hue)}
+            'selected_text':readable(accent,surface),'disabled':tone_color(.49 if dark else .65,.018,hue),
+            'track':tone_color(.35 if dark else .84,neutral,hue),
+            'border':tone_color(.295 if dark else .895,min(.016,neutral),hue),
+            'border_strong':tone_color(.36 if dark else .825,min(.02,neutral),hue),
+            'input':tone_color(.205 if dark else .968,neutral,hue),
+            'hover_surface':tone_color(.265 if dark else .942,neutral,hue),
+            'thumb':'#ffffff','check':'#1d1726','on_accent':on_accent(accent),
+            'hover':accent,'accent':accent,
+            'container':tone_color(.31 if dark else .91,min(.065,chroma),hue)}
 
 
 def image_seed(image,fallback='#cebafa'):

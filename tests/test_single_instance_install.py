@@ -76,6 +76,23 @@ def test_retry_reuses_same_committed_target_and_other_request_cannot_overwrite()
         assert repo.list_installed()==['target'] and next_instance_id(repo,'target')=='target-2'
 
 
+def test_publish_retries_a_transient_windows_directory_lock():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo=repository(Path(tmp));attempts=[];rename=Path.rename
+        def blocked_once(source,target):
+            if target==repo.version_dir('target'):
+                attempts.append(source)
+                if len(attempts)==1:
+                    error=PermissionError('fixture directory lock')
+                    error.winerror=5
+                    raise error
+            return rename(source,target)
+        with patch.object(GameRepository,'install',install_runtime),patch.object(Path,'rename',blocked_once):
+            assert install_instance(repo,'26.3','vanilla','','target','request')=='target'
+        assert len(attempts)==2 and repo.list_installed()==['target']
+        assert not list((repo.game_dir/'.onion/install').iterdir())
+
+
 def test_forge_install_intermediate_versions_also_stay_in_staging():
     with tempfile.TemporaryDirectory() as tmp:
         repo=repository(Path(tmp))

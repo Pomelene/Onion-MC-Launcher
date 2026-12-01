@@ -1,12 +1,18 @@
 """Local, interruptible control motion on a stable page and sidebar layout."""
 from PySide6.QtCore import QObject, QEvent, Qt, QPoint, QPointF, QRectF, QTimer, QVariantAnimation, QEasingCurve, QAbstractAnimation
-from PySide6.QtGui import QColor, QPainter, QFontMetrics,QPen
+from PySide6.QtGui import QColor, QPainter, QFontMetrics, QPen, QLinearGradient
 from PySide6.QtWidgets import QWidget, QPushButton, QStyle, QStyleOption, QStyleOptionButton, QStylePainter
-from .theme import config_for,paint_color,surface_opacity,effective_accent,corner,text_size,row_height,preference
+from .theme import config_for,paint_color,palette_for,surface_opacity,effective_accent,corner,text_size,row_height,preference,appearance_values
 
 
 HOVER_DURATION = 140
 PRESS_DURATION = 150
+
+
+def smooth_curve():
+    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(.22, 1.0), QPointF(.36, 1.0), QPointF(1, 1))
+    return curve
 
 
 def motion_enabled(widget):
@@ -21,7 +27,7 @@ class SelectionRail(QObject):
     Layout measurement never animates; only an actual selection change does.
     """
     EDGE_DURATION = 150
-    TRAILING_DELAY = 120
+    TRAILING_DELAY = 100
 
     def __init__(self, sidebar):
         super().__init__(sidebar)
@@ -32,8 +38,7 @@ class SelectionRail(QObject):
         self.initial = QRectF()
         self.visible = False
         self.trailing_top = False
-        self.curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
-        self.curve.addCubicBezierSegment(QPointF(.4, 0), QPointF(.2, 1), QPointF(1, 1))
+        self.curve = smooth_curve()
         self.animation = QVariantAnimation(self)
         self.animation.setDuration(self.EDGE_DURATION + self.TRAILING_DELAY)
         self.animation.setEasingCurve(QEasingCurve.Type.Linear)
@@ -54,8 +59,8 @@ class SelectionRail(QObject):
         from shiboken6 import isValid
         if self.item is None or not isValid(self.item) or self.item.isHidden():
             return QRectF()
-        point = self.item.mapTo(self.sidebar, QPoint(10, 3))
-        return QRectF(point.x(), point.y(), self.item.width()-20, self.item.height()-6)
+        point = self.item.mapTo(self.sidebar, QPoint(10, 2))
+        return QRectF(point.x(), point.y(), self.item.width()-20, self.item.height()-4)
 
     def select(self, item, animate=True):
         self.item = item
@@ -74,7 +79,7 @@ class SelectionRail(QObject):
         self.destination = target
         if animate and self.visible and self.sidebar.isVisible() and motion_enabled(self.sidebar):
             duration=int(preference(config_for(self.sidebar),'animation_duration',200))
-            self.EDGE_DURATION=max(1,round(duration*.75));self.TRAILING_DELAY=round(duration*.6)
+            self.EDGE_DURATION=max(1,round(duration*.75));self.TRAILING_DELAY=round(duration*.5)
             self.animation.setDuration(self.EDGE_DURATION+self.TRAILING_DELAY)
             self.animation.setEndValue(float(self.animation.duration()))
             self.trailing_top = target.top() > self.rect.top()
@@ -140,12 +145,26 @@ class NavigationSurface(QWidget):
         self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, painter, self)
         if self.selection.visible:
             config = config_for(self)
-            color = QColor(effective_accent(config or {}))
-            color.setAlpha(round(44*surface_opacity(config)))
+            factor = surface_opacity(config)
+            accent = QColor(effective_accent(config or {}))
+            dark = appearance_values(config)['color_mode'] == 'dark'
+            fill = QColor(accent)
+            fill.setAlpha(round((38 if dark else 34)*factor))
+            rim = QColor(accent)
+            rim.setAlpha(round((48 if dark else 56)*factor))
+            radius = corner(self, 8)
+            rect = QRectF(self.selection.rect).adjusted(.5, .5, -.5, -.5)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(rim, 1))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(rect, radius, radius)
+            pill_h = min(16.0, max(10.0, rect.height() - 20.0))
+            pill = QRectF(rect.left() + 2.0, rect.center().y() - pill_h / 2.0, 2.5, pill_h)
+            indicator = QColor(accent)
+            indicator.setAlpha(round(220 * factor))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawRoundedRect(self.selection.rect, corner(self,8), corner(self,8))
+            painter.setBrush(indicator)
+            painter.drawRoundedRect(pill, 1.25, 1.25)
         painter.end()
 
 
@@ -164,7 +183,7 @@ class MotionButton(QPushButton):
     def _animation(self, duration, callback):
         animation = QVariantAnimation(self)
         animation.setDuration(duration)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setEasingCurve(smooth_curve())
         animation.valueChanged.connect(callback)
         return animation
 
@@ -212,9 +231,14 @@ class MotionButton(QPushButton):
             self._press(0.0)
 
     def paintEvent(self, event):
+        role=self.property('role')
         glyph=self.property('onionGlyph')
         if glyph:
-            color=self.palette().color(self.foregroundRole()) if self.property('role')=='primary' else paint_color(self,'icon')
+            if not self.isEnabled():color=paint_color(self,'disabled')
+            elif role=='primary':color=QColor(palette_for(self)['on_accent'])
+            elif role=='soft':color=paint_color(self,'selected_text')
+            elif role=='danger':color=self.palette().color(self.foregroundRole())
+            else:color=paint_color(self,'icon')
             signature=(glyph,color.rgba())
             if getattr(self,'_icon_signature',None)!=signature:
                 from .widgets import icon
@@ -224,7 +248,7 @@ class MotionButton(QPushButton):
         if self.property('settingAction'):
             p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
             if self.isEnabled() and self.hover_amount:
-                fill=paint_color(self,'hover');fill.setAlpha(round(20*self.hover_amount*surface_opacity(config_for(self))))
+                fill=paint_color(self,'hover');fill.setAlpha(round(22*self.hover_amount*surface_opacity(config_for(self))))
                 p.setPen(Qt.PenStyle.NoPen);p.setBrush(fill);p.drawRoundedRect(QRectF(self.rect()).adjusted(1,2,-1,-2),corner(self,7),corner(self,7))
             color=option.palette.color(self.foregroundRole());p.setPen(color);p.setFont(self.font())
             reserve=26 if not self.icon().isNull() else 0;rect=QRectF(self.rect()).adjusted(8,0,-8,0)
@@ -240,22 +264,43 @@ class MotionButton(QPushButton):
         native = QStylePainter(self)
         native.setRenderHint(QPainter.RenderHint.Antialiasing)
         # Scale the visual button as one unit; its layout and hit area stay fixed.
-        scale = 1.0 - .03 * self.press_amount
-        center = self.rect().center()
+        scale = 1.0 - .025 * self.press_amount
+        center = QRectF(self.rect()).center()
         native.translate(center)
         native.scale(scale, scale)
         native.translate(-center)
         option.state &= ~QStyle.StateFlag.State_Sunken
         native.drawControl(QStyle.ControlElement.CE_PushButtonBevel, option)
         native.drawControl(QStyle.ControlElement.CE_PushButtonLabel, option)
-        if self.isEnabled() and self.hover_amount > 0:
+        config = config_for(self)
+        factor = surface_opacity(config)
+        radius = corner(self, 7)
+        if self.isEnabled() and role == 'primary':
+            sheen = QLinearGradient(0, 0, 0, self.height())
+            sheen.setColorAt(0, QColor(255, 255, 255, round(38 * factor)))
+            sheen.setColorAt(.45, QColor(255, 255, 255, 0))
             native.setPen(Qt.PenStyle.NoPen)
-            hover=paint_color(self,'hover');hover.setAlpha(round(255*.075*self.hover_amount*surface_opacity(config_for(self))));native.setBrush(hover)
-            native.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), corner(self,6), corner(self,6))
+            native.setBrush(sheen)
+            native.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
+        if self.isEnabled() and (self.hover_amount > 0 or self.press_amount > 0):
+            native.setPen(Qt.PenStyle.NoPen)
+            if role == 'primary':
+                dark_ink = palette_for(self)['on_accent'] != '#ffffff'
+                tint = QColor(0, 0, 0) if dark_ink else QColor(255, 255, 255)
+                tint.setAlpha(round(255 * (.055 * self.hover_amount + .06 * self.press_amount) * factor))
+            elif role == 'soft':
+                tint = paint_color(self, 'hover')
+                tint.setAlpha(round(255 * (.085 * self.hover_amount + .05 * self.press_amount) * factor))
+            else:
+                dark = appearance_values(config)['color_mode'] == 'dark'
+                tint = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
+                tint.setAlpha(round(255 * (.065 * self.hover_amount + .045 * self.press_amount) * factor))
+            native.setBrush(tint)
+            native.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), radius, radius)
         if self.hasFocus() and option.state & QStyle.StateFlag.State_KeyboardFocusChange:
-            focus=QColor(effective_accent(config_for(self)));focus.setAlpha(round(180*surface_opacity(config_for(self))))
+            focus=QColor(effective_accent(config));focus.setAlpha(round(180*factor))
             native.setPen(QPen(focus,1));native.setBrush(Qt.BrushStyle.NoBrush)
-            native.drawRoundedRect(QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5),corner(self,6),corner(self,6))
+            native.drawRoundedRect(QRectF(self.rect()).adjusted(1.5,1.5,-1.5,-1.5),radius,radius)
         native.end()
 
 

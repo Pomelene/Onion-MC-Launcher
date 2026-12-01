@@ -177,6 +177,7 @@ def _standalone_profile(repo, version_id, game_version):
 
 def import_modpack(repo, archive: Path, on_stage=None, on_progress=None) -> str:
     """Publish exactly one self-contained instance after the whole import succeeds."""
+    from .install.instance import publish_instance
     from .repository import GameRepository
     from .version import VersionResolver
     from .safety import child
@@ -214,19 +215,8 @@ def import_modpack(repo, archive: Path, on_stage=None, on_progress=None) -> str:
         profile=_standalone_profile(staged,pack_id,info.game_version)
         source=staged.version_dir(pack_id)
         (source/f'{pack_id}.json').write_text(json.dumps(profile,ensure_ascii=False,indent=2),encoding='utf-8')
-        if cancel is not None and cancel.is_set():raise DownloadError('整合包导入已取消')
         repo.versions_dir.mkdir(parents=True,exist_ok=True)
-        if target.exists():raise FileExistsError('整合包目标目录已存在，请重试')
-        import time
-        for attempt in range(7):
-            if cancel is not None and cancel.is_set():raise DownloadError('整合包导入已取消')
-            try:
-                source.rename(target);break
-            except OSError as error:
-                if getattr(error,'winerror',None) not in (5,32,33) or attempt==6:raise
-                if cancel is not None:
-                    if cancel.wait(min(.02*2**attempt,.4)):raise DownloadError('整合包导入已取消')
-                else:time.sleep(min(.02*2**attempt,.4))
+        publish_instance(source,target,cancel)
     repo.invalidate_library_cache()
     if on_stage:on_stage(f'整合包导入完成：{pack_id}')
     return pack_id
@@ -297,7 +287,7 @@ def _import_modpack(repo, archive: Path, on_stage=None, on_progress=None, target
                 target = child(instance, rel)
                 hashes = entry.get("hashes") or {}
                 jobs.append(DownloadJob(downloads[0], target,
-                                        sha1=hashes.get("sha1"),
+                                        sha1=hashes.get("sha1"), sha512=hashes.get("sha512"),
                                         size=entry.get("fileSize"), name=Path(rel).name,
                                         fallback_urls=tuple(downloads[1:])))
             if jobs:
@@ -402,12 +392,13 @@ def _base_version(repo, version_id: str) -> str:
     return vid
 
 
-def _detect_loader(repo, version_id: str) -> tuple[str, str]:
+def _detect_loader(repo, version_id: str, *, resolved=None) -> tuple[str, str]:
     """Prefer actual library coordinates, including inherited profiles."""
     try:
         marker=repo.resolver.load_raw(version_id).get('onionLoaderComponent') or {}
         if isinstance(marker,dict) and marker.get('kind') in ('legacyfabric','liteloader'):return marker['kind'],str(marker.get('version') or '')
-        for lib in repo.resolver.resolve(version_id).libraries:
+        resolved = resolved or repo.resolver.resolve(version_id)
+        for lib in resolved.libraries:
             parts = lib.name.split(":")
             if len(parts) < 3:
                 continue
@@ -419,7 +410,7 @@ def _detect_loader(repo, version_id: str) -> tuple[str, str]:
             if group == "net.neoforged" and artifact in ("neoforge", "forge"):
                 return "neoforge", version
             if group == "net.minecraftforge" and artifact in ("forge", "fmlloader"):
-                base = _base_version(repo, version_id)
+                base = resolved.game_version or _base_version(repo, version_id)
                 return "forge", version.removeprefix(base + "-")
     except (OSError, ValueError):
         pass

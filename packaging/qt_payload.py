@@ -20,11 +20,12 @@ def compress_payload(analysis,root):
             groups[group].append((normalized,Path(source)))
         setattr(analysis,attribute,kept)
     for group,entries in groups.items():
+        entries.sort(key=lambda entry:(entry[1].suffix.lower(),entry[0].casefold()))
         records=[];content_hash=hashlib.sha256()
         for name,source in entries:
             data=source.read_bytes();digest=hashlib.sha256(data).hexdigest()
             records.append({'path':name,'size':len(data),'sha256':digest});content_hash.update(data)
-        dictionary=(16 if group=='runtime' else 8)*1024**2
+        dictionary=(32 if group=='runtime' else 16)*1024**2
         target=cache/(content_hash.hexdigest()+'.xz6n273d'+str(dictionary)+'.solid.xz')
         if not target.exists():
             filters=[{'id':lzma.FILTER_X86},{'id':lzma.FILTER_LZMA2,'preset':6,'nice_len':273,'dict_size':dictionary}]

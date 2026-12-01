@@ -51,7 +51,7 @@ class LibraryActions:
         self._overview_target=None
         self.repo=GameRepository(self.config_obj);self.game_libraries.ensure_current();self.bind_game_library()
         self.selected_version=self.game_libraries.selection(self.repo.game_dir) if selected is None else selected
-        self.versions=[];self.kinds={};self.instance_context='';self.instance_editor=None
+        self.versions=[];self.kinds={};self.base_versions={};self.instance_context='';self.instance_editor=None
         self.logs.setParent(None);clear(self.page_map['instance'].body)
         for key in list(self.page_seq):self.page_seq[key]+=1
         self.nav_history=[]

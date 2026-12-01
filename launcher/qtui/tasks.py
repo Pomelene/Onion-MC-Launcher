@@ -59,20 +59,22 @@ class TaskManager(QObject):
         super().__init__(parent)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(4)
+        self.artwork_pool = QThreadPool(self)
+        self.artwork_pool.setMaxThreadCount(2)
         self.bus = Bus(self)
         self.jobs = {}
         self.tracked = {}
         self.bus.completed.connect(self._completed, Qt.ConnectionType.QueuedConnection)
         self.bus.progress.connect(self._progress, Qt.ConnectionType.QueuedConnection)
 
-    def submit(self, function, done=None, failed=None, progress=None, downloader=None,*,title=None,library='',instance=''):
+    def submit(self, function, done=None, failed=None, progress=None, downloader=None,*,title=None,library='',instance='',artwork=False):
         key = uuid.uuid4().hex
         job = Job(key, self.bus, function, downloader)
         self.jobs[key] = (job, done, failed, progress)
         history=getattr(self.parent(),'task_history',None)
         if title and history:
             record=history.begin(title,library,instance);self.tracked[key]=(history,record);history.live[record['id']]=job
-        self.pool.start(job)
+        (self.artwork_pool if artwork else self.pool).start(job)
         return job
 
     @Slot(str, object)

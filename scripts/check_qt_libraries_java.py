@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='libraries-java-') as fol
     for root,versions in ((a,('same','survival')),(b,('same','creative'))):
         for vid in versions:
             version=root/'versions'/vid;version.mkdir(parents=True)
-            (version/(vid+'.json')).write_text(json.dumps({'id':vid,'mainClass':'Main','libraries':[]}))
+            (version/(vid+'.json')).write_text(json.dumps({'id':vid,'onionGameVersion':'1.21.1' if root==a else '26.3','mainClass':'Main','libraries':[]}))
     config=Config(path);config.update({'game_dir':str(a),'selected_version':'same'})
     InstanceStore(path).update('same',name='生存 · Fabric')
     VersionSettingsStore(path).set('same',{'max_memory':6144,'isolate':False})
@@ -44,6 +44,11 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='libraries-java-') as fol
     wait(lambda:len(window.versions)==2);assert window.instances.display_name('same')=='生存 · Fabric'
     window.navigate('versions');assert window.add_game_library(b);idle(window)
     assert window.repo.game_dir==b and window.version_settings.get('same')=={}
+    assert window.base_versions['same']=='26.3'
+    with patch.object(window.repo.resolver,'resolve',side_effect=AssertionError('Filtering must not re-read version JSON')):
+        window.library_search.setText('26.3');assert window.version_tree.topLevelItemCount()==2
+        window.library_search.setText('1.21.1');assert window.version_tree.topLevelItemCount()==0
+        window.library_search.clear()
     window.instances.update('same',name='红石 · Fabric');window.version_settings.set('same',{'max_memory':2048,'isolate':True})
     window.set_selected('same');assert window.repo.run_dir('same')==b/'versions/same'
     assert window.switch_game_library(a);idle(window)
@@ -91,7 +96,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='libraries-java-') as fol
     assert window.version_settings.get('same')['max_memory']==6144
     window.navigate('home');window.set_selected('same')
     account=AccountRecord('offline','Fixture',offline_uuid('Fixture'));window.accounts.add(account);window.accounts.set_current(account.uuid)
-    process=SimpleNamespace(proc=SimpleNamespace(poll=lambda:None),stop=lambda:None)
+    process=SimpleNamespace(proc=SimpleNamespace(poll=lambda:None),stop=lambda:None,started_at=time.time())
     with patch.object(window.repo,'install',return_value=SimpleNamespace(java_major=21)),patch('launcher.java.probe_java',return_value=fixture),patch('launcher.java.resolve_java',return_value=fixture),patch('launcher.launch.launch',return_value=process):
         window.launch_selected();idle(window)
     assert window.process is process and window.instances.get('same').launch_count==1
@@ -99,6 +104,14 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='libraries-java-') as fol
     assert window.instances.get('same').launch_count==0
     window.exited(0);assert window.instances.get('same').play_seconds==0
     assert InstanceStore(path,a,a).get('same').play_seconds>=10
+    window.config_obj.set('keep_launcher_open',True);window.showMinimized()
+    def fast_exit(*args,on_exit,**kwargs):
+        on_exit(7)
+        return SimpleNamespace(proc=SimpleNamespace(poll=lambda:7),stop=lambda:None,started_at=time.time()-.1)
+    with patch.object(window.repo,'install',return_value=SimpleNamespace(java_major=21)),patch('launcher.java.probe_java',return_value=fixture),patch('launcher.java.resolve_java',return_value=fixture),patch('launcher.launch.launch',side_effect=fast_exit):
+        window.launch_selected();idle(window)
+    assert not window.launch_pending and window.process is None and not window.isMinimized()
+    assert window.instances.get('same').launch_count==1 and window.status.text().endswith('7')
     assert window.switch_game_library(a);idle(window);window.set_selected('survival')
     assert window.switch_game_library(b);idle(window);window.set_selected('same')
     window.close();idle(window)

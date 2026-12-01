@@ -60,15 +60,17 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='search-ui-') as tmp:
         browser.query.setText('slow');browser.search();wait(slow.is_set)
         browser.query.setText('fast');browser.search();wait(lambda:browser.last_search and browser.last_search[0]=='fast')
         release.set();wait(lambda:not window.tasks.jobs)
-        assert all(row.text.title.startswith('fast') for row in browser.results.findChildren(ContentRow))
+        rows=[browser.results.body.itemAt(i).widget() for i in range(browser.results.body.count())]
+        assert len(rows)==20 and all(isinstance(item,ContentRow) and item.text.title.startswith('fast') for item in rows)
         browser.target.setCurrentIndex(browser.target.findData('Second instance'))
         wait(lambda:browser.last_search and browser.last_search[3]=='Second instance')
         assert ['versions:1.21.1'] in json.loads(requests[-1]['facets'][0])
-        browser.reset.click();wait(lambda:browser.last_search and browser.last_search[4:]==('','relevance'))
+        browser.reset.click();wait(lambda:browser.last_search and browser.last_search[4:6]==('','relevance'))
         browser.query.clear();wait(lambda:browser.last_search and browser.last_search[0]=='')
-        fail=True;browser.search();wait(lambda:not window.tasks.jobs)
-        assert browser.message.text() and browser.go.isEnabled()
-        fail=False;browser.go.click();wait(lambda:not window.tasks.jobs);assert not browser.message.text()
+        fail=True;browser.next.click();wait(lambda:not window.tasks.jobs)
+        assert browser.page_number==0 and browser.retry_page==1 and browser.retry_button.isVisible()
+        fail=False;browser.retry_button.click();wait(lambda:not window.tasks.jobs)
+        assert requests[-1]['offset']==['20'] and browser.page_number==1 and not browser.message.text()
         for mode in ('dark','light'):
             window.config_obj.set('color_mode',mode);window.apply_appearance();window.resize(900,600);QTest.qWait(40)
             for widget in (browser.go,browser.reset,browser.sort,browser.next):

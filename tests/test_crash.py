@@ -2,8 +2,9 @@
 import time
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
-from launcher.crash import latest_crash_report, parse_crash
+from launcher.crash import decode_log, latest_crash_report, parse_crash, reports
 
 REPORT = """---- Minecraft Crash Report ----
 // why
@@ -44,3 +45,22 @@ def test_latest_crash_report():
         new.write_text(REPORT, encoding="utf-8")
         assert latest_crash_report(run).name == "crash-new.txt"
         assert latest_crash_report(run, since_ts=time.time() + 10) is None
+
+
+def test_legacy_log_decoding_preserves_utf8_and_redacts_evidence():
+    with tempfile.TemporaryDirectory() as d, patch('launcher.crash.locale.getencoding',return_value='cp936'):
+        root=Path(d);folder=root/'logs';folder.mkdir()
+        text='java.lang.OutOfMemoryError: 内存不足'
+        assert decode_log(text.encode('utf-8-sig'))==text
+        (folder/'latest.log').write_bytes((text+' access_token=sample-token\n').encode('cp936'))
+        finding=reports(root)[0]
+        assert finding['id']=='out_of_memory' and finding['evidence'].startswith(text)
+        assert 'sample-token' not in finding['evidence']
+
+
+def test_utf16_report_keeps_header_and_footer_when_truncated():
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/'crash-wide.txt'
+        path.write_bytes(('Description: 中文错误\n'+('中'*1023+'\n')*2200+'Java Version: 25\n').encode('utf-16'))
+        info=parse_crash(path)
+        assert info['description']=='中文错误' and info['java']=='25'

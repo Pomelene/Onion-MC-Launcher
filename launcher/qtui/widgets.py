@@ -6,8 +6,8 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPainterPath, 
 from PySide6.QtWidgets import (QWidget,QFrame,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QScrollArea,QSizePolicy,QDialog,QProgressBar,QMessageBox,QLayout,QAbstractButton,QCheckBox,QSpinBox,QComboBox,QLineEdit,QAbstractSpinBox,QStyle,QStyleOptionComboBox)
 
-from .theme import STYLE,appearance_style,appearance_values,config_for,paint_color,surface_opacity,effective_accent,corner,text_size,row_height,preference
-from .motion import MotionButton,motion_enabled
+from .theme import STYLE,appearance_style,appearance_values,config_for,paint_color,palette_for,surface_opacity,effective_accent,corner,text_size,row_height,preference
+from .motion import MotionButton,motion_enabled,smooth_curve
 from .choices import ChoiceComboBox
 from .i18n import tr
 
@@ -95,55 +95,78 @@ class NavigationItem(QAbstractButton):
         self.setText(title);self.setCursor(Qt.CursorShape.PointingHandCursor);self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         self.setCheckable(True);self.clicked.connect(lambda checked=False:callback());self.setSubtitle(subtitle)
-        self.hover_amount=0.0;self.hover_animation=QVariantAnimation(self)
-        self.hover_animation.setDuration(150);self.hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.hover_amount=0.0;self.press_amount=0.0
+        self.hover_animation=QVariantAnimation(self)
+        self.hover_animation.setDuration(150);self.hover_animation.setEasingCurve(smooth_curve())
         self.hover_animation.valueChanged.connect(self._hover_changed)
+        self.press_animation=QVariantAnimation(self)
+        self.press_animation.setDuration(120);self.press_animation.setEasingCurve(smooth_curve())
+        self.press_animation.valueChanged.connect(self._press_changed)
+        self.pressed.connect(lambda:self._animate_press(1.0))
+        self.released.connect(lambda:self._animate_press(0.0))
 
     def _hover_changed(self,value):self.hover_amount=float(value);self.update()
+    def _press_changed(self,value):self.press_amount=float(value);self.update()
+
+    def _animate_press(self,target):
+        self.press_animation.stop()
+        if not motion_enabled(self):self._press_changed(target);return
+        self.press_animation.setDuration(max(1,round(int(preference(config_for(self),'animation_duration',200))*.6)))
+        self.press_animation.setStartValue(self.press_amount);self.press_animation.setEndValue(target);self.press_animation.start()
 
     def nextCheckState(self):
         # Navigation owns selection; action rows must not select themselves.
         pass
 
     def settle_motion(self):
-        self.hover_animation.stop();self._hover_changed(float(self.underMouse()))
+        self.hover_animation.stop();self.press_animation.stop()
+        self._hover_changed(float(self.underMouse()));self._press_changed(float(self.isDown()))
 
     def enterEvent(self,event):
         if not motion_enabled(self):self.settle_motion();return super().enterEvent(event)
-        self.hover_animation.stop();self.hover_animation.setDuration(max(1,int(preference(config_for(self),'animation_duration',200))));self.hover_animation.setStartValue(self.hover_amount);self.hover_animation.setEndValue(1.0);self.hover_animation.start();super().enterEvent(event)
+        self.hover_animation.stop();self.hover_animation.setDuration(max(1,round(int(preference(config_for(self),'animation_duration',200))*.75)));self.hover_animation.setStartValue(self.hover_amount);self.hover_animation.setEndValue(1.0);self.hover_animation.start();super().enterEvent(event)
 
     def leaveEvent(self,event):
         if not motion_enabled(self):self.hover_animation.stop();self._hover_changed(0.0);return super().leaveEvent(event)
-        self.hover_animation.stop();self.hover_animation.setDuration(max(1,int(preference(config_for(self),'animation_duration',200))));self.hover_animation.setStartValue(self.hover_amount);self.hover_animation.setEndValue(0.0);self.hover_animation.start();super().leaveEvent(event)
+        self.hover_animation.stop();self.hover_animation.setDuration(max(1,round(int(preference(config_for(self),'animation_duration',200))*.75)));self.hover_animation.setStartValue(self.hover_amount);self.hover_animation.setEndValue(0.0);self.hover_animation.start();super().leaveEvent(event)
 
     def setSubtitle(self,text):
         subtitle=str(text or '')
-        if self.subtitle==subtitle and self.height()==row_height(self,68 if subtitle else 48):return
-        self.subtitle=subtitle;self.setFixedHeight(row_height(self,68 if self.subtitle else 48))
+        if self.subtitle==subtitle and self.height()==row_height(self,60 if subtitle else 44):return
+        self.subtitle=subtitle;self.setFixedHeight(row_height(self,60 if self.subtitle else 44))
         self.setToolTip(self.text()+(' · '+self.subtitle if self.subtitle else ''));self.update()
 
-    def text_left(self):return 54
+    def text_left(self):return 52
 
-    def sizeHint(self):return QSize(220,row_height(self,68 if self.subtitle else 48))
+    def sizeHint(self):return QSize(220,row_height(self,60 if self.subtitle else 44))
 
     def paintEvent(self,event):
         painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bounds=QRectF(self.rect()).adjusted(10,3,-10,-3)
+        config=config_for(self);factor=surface_opacity(config);dark=appearance_values(config)['color_mode']=='dark'
+        bounds=QRectF(self.rect()).adjusted(10,2,-10,-2)
         if not self.isChecked() and (self.hover_amount or self.hasFocus()):
-            painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(QColor(194,220,225,int(20*max(self.hover_amount,float(self.hasFocus()))*surface_opacity(config_for(self)))));painter.drawRoundedRect(bounds,corner(self,7),corner(self,7))
-        role='disabled' if not self.isEnabled() else 'selected_text' if self.isChecked() else 'icon'
+            strength=max(self.hover_amount,.8 if self.hasFocus() else 0.0)
+            tint=QColor(255,255,255) if dark else QColor(0,0,0)
+            tint.setAlpha(round((15 if dark else 11)*strength*factor))
+            painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(tint);painter.drawRoundedRect(bounds,corner(self,8),corner(self,8))
+        if self.press_amount>0:
+            center=QRectF(self.rect()).center();scale=1.0-.015*self.press_amount
+            painter.translate(center);painter.scale(scale,scale);painter.translate(-center)
+        role='disabled' if not self.isEnabled() else 'selected_text' if self.isChecked() else 'text' if self.hover_amount>.5 else 'icon'
+        icon_role='disabled' if not self.isEnabled() else 'selected_text' if self.isChecked() else 'icon'
         color=paint_color(self,role,text=True)
-        icon(self.glyph,paint_color(self,role)).paint(painter,22,(self.height()-20)//2,20,20)
-        bold=appearance_values(config_for(self))['bold_text']
-        font=self.font();font.setPixelSize(text_size(self,14));font.setBold(self.isChecked() or bold);painter.setFont(font);painter.setPen(QColor(color))
+        icon(self.glyph,paint_color(self,icon_role)).paint(painter,24,(self.height()-18)//2,18,18)
+        bold=appearance_values(config)['bold_text']
+        font=self.font();font.setPixelSize(text_size(self,14));font.setWeight(QFont.Weight.DemiBold if (self.isChecked() or bold) else QFont.Weight.Normal);painter.setFont(font);painter.setPen(QColor(color))
         metrics=QFontMetrics(font);width=max(0,self.width()-self.text_left()-16)
         title=metrics.elidedText(self.text(),Qt.TextElideMode.ElideRight,width)
-        line_height=max(22,metrics.height()+2);top=(self.height()-line_height-text_size(self,12)-8)/2
+        line_height=max(20,metrics.height()+1);sub_h=text_size(self,12)+4
+        top=(self.height()-line_height-sub_h-2)/2
         painter.drawText(QRectF(self.text_left(),top if self.subtitle else 0,width,line_height if self.subtitle else self.height()),Qt.AlignmentFlag.AlignVCenter,title)
         if self.subtitle:
-            font.setPixelSize(text_size(self,12));font.setBold(bold);painter.setFont(font);painter.setPen(paint_color(self,'muted',text=True))
+            font.setPixelSize(text_size(self,12));font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal);painter.setFont(font);painter.setPen(paint_color(self,'muted',text=True))
             subtitle=QFontMetrics(font).elidedText(self.subtitle,Qt.TextElideMode.ElideRight,width)
-            painter.drawText(QRectF(self.text_left(),top+line_height+2,width,text_size(self,12)+6),Qt.AlignmentFlag.AlignVCenter,subtitle)
+            painter.drawText(QRectF(self.text_left(),top+line_height+2,width,sub_h),Qt.AlignmentFlag.AlignVCenter,subtitle)
         painter.end()
 
 
@@ -221,6 +244,10 @@ def icon(name, color='#bac7cd'):
         path=QPainterPath(QPointF(8,10));path.lineTo(4,10);path.lineTo(3,16);path.lineTo(8,14)
         path.moveTo(14,16);path.lineTo(14,20);path.lineTo(8,21);path.lineTo(10,16)
         path.moveTo(6,18);path.lineTo(3,21);painter.drawPath(path);painter.drawEllipse(QRectF(13,7,4,4))
+    if name=='more':
+        painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(QColor(color))
+        for cx in (5.5,12.0,18.5):painter.drawEllipse(QPointF(cx,12.0),1.45,1.45)
+        painter.end();image.setDevicePixelRatio(3);return QIcon(image)
     if name in ('search','account','world','history','info'):
         rect={'search':(3,3,14,14),'account':(8,3,8,8),'world':(2,2,20,20),'history':(3,3,18,18),'info':(3,3,18,18)}[name]
         painter.drawEllipse(QRectF(*rect))
@@ -309,7 +336,8 @@ def label(text,kind='',wrap=False):
 def button(text, callback=None, role='', glyph=None):
     item=MotionButton(text);item.setCursor(Qt.CursorShape.PointingHandCursor)
     item.setProperty('role',role)
-    if glyph:item.setProperty('onionGlyph',glyph);item.setIcon(icon(glyph,'#281f35' if role=='primary' else '#bac7cd'));item.setIconSize(QSize(18,18))
+    if text and not role:item.setProperty('textButton',True)
+    if glyph:item.setProperty('onionGlyph',glyph);item.setIcon(icon(glyph,'#1d1726' if role=='primary' else '#bac7cd'));item.setIconSize(QSize(17,17))
     if callback:item.clicked.connect(lambda checked=False: callback())
     return item
 
@@ -351,7 +379,7 @@ def row(parent=None,margin=0,spacing=10):
 
 class Card(QFrame):
     def __init__(self,title='',subtitle='',parent=None):
-        super().__init__(parent);self.setFrameShape(QFrame.Shape.NoFrame);self.setObjectName('card');self.body=column(self,20,12)
+        super().__init__(parent);self.setFrameShape(QFrame.Shape.NoFrame);self.setObjectName('card');self.body=column(self,18,10)
         if title:self.body.addWidget(label(title,'heading'))
         if subtitle:self.body.addWidget(label(subtitle,'muted',True))
 
@@ -360,7 +388,7 @@ class SettingsSection(QWidget):
     def __init__(self,title='',subtitle='',parent=None):
         super().__init__(parent);outer=column(self,0,0)
         if title:
-            heading=label(title,'eyebrow');heading.setContentsMargins(0,12,0,9);outer.addWidget(heading)
+            heading=label(title,'eyebrow');heading.setContentsMargins(4,14,0,6);outer.addWidget(heading)
             if subtitle:heading.setToolTip(subtitle)
         surface=QWidget();surface.setObjectName('settingsSection');self.body=column(surface,1,0);outer.addWidget(surface)
 
@@ -370,17 +398,38 @@ class SettingsRow(QWidget):
     def __init__(self):
         super().__init__();self.setObjectName('settingRow');self.setProperty('roundedRow',True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover,True)
+        self.hover_amount=0.0
+        self._hover_anim=QVariantAnimation(self);self._hover_anim.setDuration(140);self._hover_anim.setEasingCurve(smooth_curve())
+        self._hover_anim.valueChanged.connect(lambda v:(setattr(self,'hover_amount',float(v)),self.update()))
+
+    def _animate_hover(self,target):
+        self._hover_anim.stop()
+        if not motion_enabled(self):self.hover_amount=target;self.update();return
+        dur=max(1,round(int(preference(config_for(self),'animation_duration',200))*.7))
+        self._hover_anim.setDuration(dur);self._hover_anim.setStartValue(self.hover_amount);self._hover_anim.setEndValue(target);self._hover_anim.start()
+
+    def settle_motion(self):
+        self._hover_anim.stop();self.hover_amount=1.0 if self.underMouse() and self.isEnabled() else 0.0;self.update()
+
+    def enterEvent(self,event):
+        if self.isEnabled():self._animate_hover(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self,event):
+        self._animate_hover(0.0);super().leaveEvent(event)
 
     def paintEvent(self,event):
         parent=self.parentWidget();p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if parent is not None and parent.objectName()=='settingsSection':
+            config=config_for(self);factor=surface_opacity(config);dark=appearance_values(config)['color_mode']=='dark'
             origin=self.mapFrom(parent,QPoint(0,0));bounds=QRectF(origin.x()+1,origin.y()+1,parent.width()-2,parent.height()-2)
             clip=QPainterPath();clip.addRoundedRect(bounds,max(0,corner(self,10)-1),max(0,corner(self,10)-1));p.setClipPath(clip)
-            if self.underMouse():
-                tint=paint_color(self,'hover');tint.setAlpha(round(7*surface_opacity(config_for(self))));p.fillRect(self.rect(),tint)
+            if self.hover_amount>0 and self.isEnabled():
+                tint=QColor(255,255,255) if dark else QColor(0,0,0)
+                tint.setAlpha(round((10 if dark else 8)*self.hover_amount*factor));p.fillRect(self.rect(),tint)
             if self.geometry().bottom()<parent.height()-2:
-                line=paint_color(self,'track');line.setAlpha(round(70*surface_opacity(config_for(self))))
-                p.setPen(QPen(line,1));p.drawLine(QPointF(16,self.height()-.5),QPointF(self.width()-16,self.height()-.5))
+                line=paint_color(self,'border');line.setAlpha(round((115 if dark else 145)*factor))
+                p.setPen(QPen(line,1));p.drawLine(QPointF(18,self.height()-.5),QPointF(self.width()-18,self.height()-.5))
         p.end()
 
 
@@ -388,7 +437,7 @@ class ToggleSwitch(QCheckBox):
     """A fixed hit target; thumb translation, size and colors animate locally."""
     def __init__(self):
         super().__init__()
-        self.setFixedSize(42,26)
+        self.setFixedSize(44,26)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.position=0.0
         self.emphasis=0.0
@@ -401,9 +450,7 @@ class ToggleSwitch(QCheckBox):
     def _animation(self,callback):
         animation=QVariantAnimation(self)
         animation.setDuration(200)
-        curve=QEasingCurve(QEasingCurve.Type.BezierSpline)
-        curve.addCubicBezierSegment(QPointF(.4,0),QPointF(.2,1),QPointF(1,1))
-        animation.setEasingCurve(curve)
+        animation.setEasingCurve(smooth_curve())
         animation.valueChanged.connect(callback)
         return animation
 
@@ -425,7 +472,7 @@ class ToggleSwitch(QCheckBox):
         self.thumb_motion.stop()
         if not self.isEnabled():target=0.0
         if not self.isVisible() or not motion_enabled(self):self._resize_thumb(target);return
-        self.thumb_motion.setDuration(max(1,int(preference(config_for(self),'animation_duration',200))))
+        self.thumb_motion.setDuration(max(1,round(int(preference(config_for(self),'animation_duration',200))*.7)))
         self.thumb_motion.setStartValue(self.emphasis);self.thumb_motion.setEndValue(target);self.thumb_motion.start()
 
     def enterEvent(self,event):self._emphasize(1.0);super().enterEvent(event)
@@ -434,17 +481,27 @@ class ToggleSwitch(QCheckBox):
 
     def paintEvent(self,event):
         painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing);painter.setPen(Qt.PenStyle.NoPen)
-        painter.setOpacity(surface_opacity(config_for(self)))
+        config=config_for(self);factor=surface_opacity(config)
+        painter.setOpacity(factor if self.isEnabled() else factor*.5)
         accent=QColor(control_accent(self))
-        def blend(start,end):
-            return QColor.fromRgbF(*[a+(b-a)*self.position for a,b in zip(start.getRgbF(),end.getRgbF())])
-        track=blend(paint_color(self,'track'),accent.darker(180))
-        thumb=blend(paint_color(self,'thumb'),accent) if self.isEnabled() else paint_color(self,'disabled')
-        painter.setBrush(track);painter.drawRoundedRect(QRectF(2,3,38,20),10,10)
-        radius=7+self.emphasis
-        painter.setBrush(thumb);painter.drawEllipse(QPointF(12+18*self.position,13),radius,radius)
+        def blend(start,end,t):
+            return QColor.fromRgbF(*[a+(b-a)*t for a,b in zip(start.getRgbF(),end.getRgbF())])
+        track=blend(paint_color(self,'track'),accent,self.position)
+        painter.setBrush(track);painter.drawRoundedRect(QRectF(2,3,40,20),10,10)
+        # Subtle Apple-style horizontal pill stretch on press, crisp white thumb with soft elevation.
+        stretch=max(0.0,-self.emphasis)*3.5
+        thumb_h=15.0+max(0.0,self.emphasis)*.8
+        thumb_w=thumb_h+stretch
+        travel=20.0-stretch
+        left=4.5+travel*self.position
+        top=(26.0-thumb_h)/2.0
+        thumb_rect=QRectF(left,top,thumb_w,thumb_h)
+        shadow=QColor(0,0,0,40);painter.setBrush(shadow)
+        painter.drawRoundedRect(thumb_rect.translated(0,.8),thumb_h/2.0,thumb_h/2.0)
+        thumb=QColor('#ffffff') if self.isEnabled() else paint_color(self,'disabled')
+        painter.setBrush(thumb);painter.drawRoundedRect(thumb_rect,thumb_h/2.0,thumb_h/2.0)
         if self.hasFocus():
-            painter.setPen(QPen(accent,1));painter.setBrush(Qt.BrushStyle.NoBrush);painter.drawRoundedRect(QRectF(0,1,41,24),12,12)
+            painter.setPen(QPen(accent,1.2));painter.setBrush(Qt.BrushStyle.NoBrush);painter.drawRoundedRect(QRectF(.6,1.6,42.8,22.8),11.4,11.4)
         painter.end()
 
 
@@ -505,18 +562,38 @@ class ContentCheck(QCheckBox):
 
 class ContentRow(QWidget):
     def __init__(self,title,detail,glyph='package',enabled=None,on_toggle=None):
-        super().__init__();self.glyph=glyph;self.has_artwork=False;self._fallback_color=None;self.setObjectName('listRow');self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True);self.setFixedHeight(68);self.line=row(self,10,14)
+        super().__init__();self.glyph=glyph;self.has_artwork=False;self._fallback_color=None;self.setObjectName('listRow');self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True);self.setFixedHeight(60);self.line=row(self,14,14)
+        self.line.setContentsMargins(14,8,14,8)
+        self.hover_amount=0.0
+        self._hover_anim=QVariantAnimation(self);self._hover_anim.setDuration(140);self._hover_anim.setEasingCurve(smooth_curve())
+        self._hover_anim.valueChanged.connect(lambda v:(setattr(self,'hover_amount',float(v)),self.update()))
         self.check=None
         if enabled is not None:
             self.check=ContentCheck();self.check.setChecked(enabled);self.check.setToolTip(tr('启用此模组'));self.check.setAccessibleName(tr('启用 ')+title)
             if on_toggle:self.check.clicked.connect(lambda _:on_toggle())
             self.line.addWidget(self.check)
-        self.image=QLabel();self.image.setPixmap(icon(glyph).pixmap(32,32));self.image.setFixedSize(36,36);self.image.setAlignment(Qt.AlignmentFlag.AlignCenter);self.line.addWidget(self.image)
+        self.image=QLabel();self.image.setPixmap(icon(glyph).pixmap(26,26));self.image.setFixedSize(36,36);self.image.setAlignment(Qt.AlignmentFlag.AlignCenter);self.line.addWidget(self.image)
         self.text=ContentText(title,detail);self.line.addWidget(self.text,1)
+
+    def _animate_hover(self,target):
+        self._hover_anim.stop()
+        if not motion_enabled(self):self.hover_amount=target;self.update();return
+        dur=max(1,round(int(preference(config_for(self),'animation_duration',200))*.7))
+        self._hover_anim.setDuration(dur);self._hover_anim.setStartValue(self.hover_amount);self._hover_anim.setEndValue(target);self._hover_anim.start()
+
+    def settle_motion(self):
+        self._hover_anim.stop();self.hover_amount=1.0 if self.underMouse() and self.isEnabled() else 0.0;self.update()
+
+    def enterEvent(self,event):
+        if self.isEnabled():self._animate_hover(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self,event):
+        self._animate_hover(0.0);super().leaveEvent(event)
 
     def apply_appearance(self):
         self.setFixedHeight(row_height(self,60))
-        self.line.setContentsMargins(10,10,10,10)
+        self.line.setContentsMargins(14,8,14,8)
 
     def showEvent(self,event):
         self.apply_appearance();super().showEvent(event)
@@ -525,8 +602,24 @@ class ContentRow(QWidget):
         if not self.has_artwork:
             color=paint_color(self,'icon')
             if self._fallback_color!=color.rgba():
-                self._fallback_color=color.rgba();self.image.setPixmap(icon(self.glyph,color).pixmap(32,32))
-        super().paintEvent(event)
+                self._fallback_color=color.rgba();self.image.setPixmap(icon(self.glyph,color).pixmap(26,26))
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        config=config_for(self);factor=surface_opacity(config);dark=appearance_values(config)['color_mode']=='dark'
+        base=paint_color(self,'surface');base.setAlpha(round((220 if dark else 245)*factor))
+        p.setPen(Qt.PenStyle.NoPen);p.setBrush(base)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0,2,0,-2),corner(self,9),corner(self,9))
+        border=paint_color(self,'border');border.setAlpha(round((120 if dark else 160)*factor))
+        p.setPen(QPen(border,1));p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5,2.5,-.5,-2.5),corner(self,9),corner(self,9))
+        if self.hover_amount>0 and self.isEnabled():
+            tint=QColor(255,255,255) if dark else QColor(0,0,0)
+            tint.setAlpha(round((14 if dark else 10)*self.hover_amount*factor))
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(tint)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1,3,-1,-3),max(0,corner(self,9)-1),max(0,corner(self,9)-1))
+        if not self.has_artwork:
+            badge=QRectF(self.image.geometry());fill=paint_color(self,'hover');fill.setAlpha(round((22 if dark else 24)*factor))
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(fill);p.drawRoundedRect(badge,corner(self,8),corner(self,8))
+        p.end()
 
     def set_artwork(self,data):
         if not data:return
@@ -669,12 +762,17 @@ class HomeCanvas(Landscape):
             p.restore();return
         p.setOpacity(opacity)
         if self.image is None:
+            accent=QColor(effective_accent(config_for(self)))
+            if not accent.isValid():accent=QColor('#cebafa')
+            r,g,b=accent.getRgb()[:3]
             p.save();p.scale(viewport.width()/1000,viewport.height()/700)
-            for offset,alpha in ((0,36),(18,18),(42,10)):
+            for offset,alpha,width in ((0,32,76),(16,18,1.2),(38,10,1.0)):
                 path=QPainterPath(QPointF(-100,480+offset));path.cubicTo(220,80+offset,600,650+offset,1110,120+offset)
                 gradient=QLinearGradient(0,0,1000,700)
-                gradient.setColorAt(0,QColor(168,139,228,alpha));gradient.setColorAt(.52,QColor(203,184,255,alpha));gradient.setColorAt(1,QColor(207,163,224,alpha))
-                p.setPen(QPen(gradient,80 if offset==0 else 1.2));p.drawPath(path)
+                gradient.setColorAt(0,QColor(r,g,b,round(alpha*.75)))
+                gradient.setColorAt(.52,QColor(min(255,r+24),min(255,g+20),min(255,b+24),alpha))
+                gradient.setColorAt(1,QColor(r,g,b,round(alpha*.65)))
+                p.setPen(QPen(gradient,width));p.drawPath(path)
             p.restore()
         self._paint_shade(p,viewport);p.restore()
 
@@ -698,15 +796,15 @@ class HomeCanvas(Landscape):
 
 def setting_row(layout,title,description,control):
     """A HMCL-style title, explanation and aligned editor row."""
-    container=SettingsRow();container.setMinimumHeight(58)
-    line=row(container,16,20);line.setContentsMargins(16,6,16,6)
+    container=SettingsRow();container.setMinimumHeight(54)
+    line=row(container,18,16);line.setContentsMargins(18,6,18,6)
     text=label(title,'settingTitle');text.setToolTip(tr(description));text.setMinimumWidth(128);line.addWidget(text,1)
     if isinstance(control,QWidget):
         if isinstance(control,QSpinBox):
-            control.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons);control.setAlignment(Qt.AlignmentFlag.AlignRight);control.setFixedWidth(140)
-        elif isinstance(control,QComboBox):control.setFixedWidth(280)
+            control.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons);control.setAlignment(Qt.AlignmentFlag.AlignRight);control.setFixedWidth(120)
+        elif isinstance(control,QComboBox):control.setFixedWidth(260)
         elif isinstance(control,QLineEdit):
-            wide=bool(control.property('wideEditor'));control.setMinimumWidth(360 if wide else 260);control.setMaximumWidth(960 if wide else 680)
+            wide=bool(control.property('wideEditor'));control.setMinimumWidth(360 if wide else 240);control.setMaximumWidth(960 if wide else 680)
             control.setSizePolicy(QSizePolicy.Policy.Expanding if wide else QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed);control.setAlignment(Qt.AlignmentFlag.AlignRight)
         elif isinstance(control,QPushButton):
             control.setProperty('settingAction',True);control.setMinimumWidth(max(140,control.sizeHint().width()+16))

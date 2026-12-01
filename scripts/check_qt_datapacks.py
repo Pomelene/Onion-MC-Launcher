@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='datapack-ui-') as direct
     while window.tasks.jobs and time.monotonic()<end:QTest.qWait(10)
     assert not window.tasks.jobs
     assert page.navigation_title=='数据包 · 世界' and page.results.count()>=2
+    page.query.setText('找不到');assert page.rows[0][0].isHidden()
+    page.query.setText('示例');assert not page.rows[0][0].isHidden()
     entry={'id':'version1','version_number':'1','game_versions':['1.20.4'],'loaders':['datapack'],
            'files':[{'filename':'new.zip','primary':True}]}
     def fake_download(downloader,version,target):
@@ -48,10 +50,10 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='datapack-ui-') as direct
     window.go_back();window.close()
 
 class Pending:
-    def submit(self,work,done,failed):self.done=done
+    def submit(self,work,done,failed,*,downloader=None):self.done=done
 class Owner(QWidget):
     def __init__(self):
-        super().__init__();self.tasks=Pending();self.repo=SimpleNamespace(downloader=None)
+        super().__init__();self.tasks=Pending();self.repo=SimpleNamespace(downloader=None);self.config_obj={}
         self.instances=SimpleNamespace(display_name=lambda vid:'实例')
 owner=Owner();view=ProjectVersions(owner,'p','项目','mod','1.21','fabric','fixture');view.show();QTest.qWait(50)
 owner.tasks.done([{'id':'v1','version_number':'1','game_versions':['1.21'],'loaders':['fabric'],'files':[{'filename':'a.jar'}],'changelog':'更新内容'}])

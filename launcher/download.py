@@ -10,6 +10,7 @@
 """
 
 import hashlib
+import gzip
 import http.client
 import json
 import io
@@ -66,6 +67,12 @@ class DownloadJob:
     force: bool = False
     max_size: int = 8*1024**3
 
+    sha512: Optional[str] = None
+
+    def checksums(self):
+        return {name: value for name in ('sha1', 'sha256', 'sha512')
+                if (value := getattr(self, name))}
+
     def __str__(self) -> str:
         return self.name or self.path.name
 
@@ -86,6 +93,9 @@ class Downloader:
         self._rate_lock = threading.Lock()
         self._rate_next = 0.0
         self.write_guard = None
+        self._proxy_lock = threading.Lock()
+        self._proxy_snapshot = {}
+        self._proxy_expires = 0.0
 
     @contextmanager
     def cancellable(self, event, on_bytes=None):
@@ -107,19 +117,25 @@ class Downloader:
         return getattr(self._local, "cancel_event", None)
 
     def _opener(self, *, direct=False) -> urllib.request.OpenerDirector:
-        handlers: list = [urllib.request.HTTPHandler(), https_handler(),SafeRedirectHandler()]
-        if direct:
-            handlers.append(urllib.request.ProxyHandler({}))
-        elif self.proxy:
-            handlers.append(urllib.request.ProxyHandler(
-                {"http": self.proxy, "https": self.proxy}))
-        elif not self.use_system_proxy:
-            handlers.append(urllib.request.ProxyHandler({}))
-        return urllib.request.build_opener(*handlers)
+        proxies = {} if direct else self._proxies()
+        return urllib.request.build_opener(urllib.request.ProxyHandler(proxies),
+                                           https_handler(), SafeRedirectHandler())
+
+    def _proxies(self):
+        if self.proxy:
+            return {"http": self.proxy, "https": self.proxy}
+        if not self.use_system_proxy:
+            return {}
+        with self._proxy_lock:
+            now = time.monotonic()
+            if now >= self._proxy_expires:
+                self._proxy_snapshot = urllib.request.getproxies()
+                self._proxy_expires = now + 3
+            return self._proxy_snapshot
 
     def _can_try_direct(self, url):
         return (not self.proxy and self.use_system_proxy and url.startswith('https://')
-                and bool(urllib.request.getproxies().get('https')))
+                and bool(self._proxies().get('https')))
 
     @staticmethod
     def _retryable(error):
@@ -145,6 +161,8 @@ class Downloader:
         request_headers = {"User-Agent": USER_AGENT}
         if headers:
             request_headers.update(headers)
+        if not binary and not any(key.lower()=='accept-encoding' for key in request_headers):
+            request_headers['Accept-Encoding']='gzip'
         last: Optional[Exception] = None
         request_data=data
         anonymous_read = (read_only or data is None and method in (None, 'GET')) and not any(
@@ -170,6 +188,10 @@ class Downloader:
                         if received>32*1024**2:raise DownloadError('响应内容超过安全上限')
                         output.write(block);self._transferred(len(block))
                     content=output.getvalue()
+                    if not binary and getattr(resp,'headers',{}).get('Content-Encoding','').lower()=='gzip':
+                        with gzip.GzipFile(fileobj=io.BytesIO(content)) as compressed:
+                            content=compressed.read(32*1024**2+1)
+                        if len(content)>32*1024**2:raise DownloadError('响应内容超过安全上限')
                 return content if binary else content.decode("utf-8")
             except DownloadCancelled:raise
             except Exception as e:  # noqa: BLE001
@@ -232,24 +254,39 @@ class Downloader:
         if type(job.max_size) is not int or not 0<job.max_size<=8*1024**3:raise DownloadError('下载大小限制无效')
         if job.size is not None and (not isinstance(job.size,int) or isinstance(job.size,bool) or job.size<0 or job.size>job.max_size):
             raise DownloadError('下载文件大小超出安全范围')
-        for expected,length in ((job.sha1,40),(job.sha256,64)):
+        checksums = job.checksums()
+        for name, expected in checksums.items():
+            length = hashlib.new(name).digest_size * 2
             if expected and (len(expected)!=length or any(c not in '0123456789abcdefABCDEF' for c in expected)):
                 raise DownloadError('下载摘要格式无效')
-        if not job.force and job.size is not None and path.exists() and path.stat().st_size == job.size and not job.sha1 and not job.sha256:
+        if not job.force and job.size is not None and path.exists() and path.stat().st_size == job.size and not checksums:
             return True
-        if not job.force and (job.sha1 or job.sha256) and (not path.exists() or path.stat().st_size<=job.max_size) and self._hash_valid(path,job):
+        if not job.force and checksums and (not path.exists() or path.stat().st_size<=job.max_size) and self._hash_valid(path,job):
             return True
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
         if job.force:tmp.unlink(missing_ok=True)
         if tmp.exists() and tmp.stat().st_size>job.max_size:tmp.unlink()
+        if checksums and job.size is not None and tmp.is_file() and tmp.stat().st_size == job.size:
+            if self._hash_valid(tmp, job):
+                from .safety import backup_file
+                from .storage import _replace
+                self._check_cancel(job)
+                backup_file(path)
+                _replace(tmp, path)
+                return True
+            tmp.unlink()
         last: Optional[Exception] = None
-        fallback = bool(job.sha1 or job.sha256) and self._can_try_direct(job.url)
+        fallback = bool(checksums) and self._can_try_direct(job.url)
+        remaining = tuple(u for u in job.fallback_urls if u != job.url)
+        # When equivalent sources have a pinned digest, try the next source
+        # promptly. The last source still receives the full retry budget.
+        attempts = 1 if remaining and checksums else self.retries
         direct = False
         # An invalid saved Range gets one clean attempt, even with retries=1.
         range_reset = False
         attempt = 0
-        while attempt < self.retries:
+        while attempt < attempts:
             attempt += 1
             try:
                 self._check_cancel(job)
@@ -259,7 +296,8 @@ class Downloader:
                     headers["Range"] = f"bytes={offset}-"
                 req = urllib.request.Request(job.url, headers=headers)
                 opener = self._opener(direct=True) if direct else self._opener()
-                timeout = min(8, self.timeout) if fallback and not direct and self.retries > 1 else self.timeout
+                short_attempt = (remaining and checksums) or (fallback and not direct and attempts > 1)
+                timeout = min(8, self.timeout) if short_attempt else self.timeout
                 with opener.open(req, timeout=timeout) as resp:
                     status = getattr(resp, "status", 200)
                     resume = (status == 206 and offset > 0)
@@ -273,7 +311,7 @@ class Downloader:
                             raise DownloadError('服务器返回的续传范围无效')
                         total=int(match[3])
                     if total>(job.size if job.size is not None else job.max_size):raise DownloadError('下载内容超过声明大小或安全上限')
-                    digests={name:hashlib.new(name) for name,expected in (('sha1',job.sha1),('sha256',job.sha256)) if expected}
+                    digests={name:hashlib.new(name) for name in job.checksums()}
                     if resume and digests:
                         with tmp.open('rb') as existing:
                             for block in iter(lambda:existing.read(256*1024),b''):
@@ -321,10 +359,9 @@ class Downloader:
                         continue
                     if not self._retryable(e):break
                 if fallback and self._retryable(e):direct = True
-                if attempt<self.retries:self._retry_wait(job.cancel_event, .5*attempt)
-        remaining = tuple(u for u in job.fallback_urls if u != job.url)
+                if attempt<attempts:self._retry_wait(job.cancel_event, .5*attempt)
         if remaining:
-            tmp.unlink(missing_ok=True)
+            if not checksums:tmp.unlink(missing_ok=True)
             return self.download_one(replace(job, url=remaining[0], fallback_urls=remaining[1:]), progress)
         status = getattr(last,'code',None)
         reason = f'HTTP {status}' if status else str(last) if isinstance(last,DownloadError) else type(last).__name__
@@ -334,7 +371,7 @@ class Downloader:
     def _hash_valid(path,job):
         if not path.is_file():return False
         if job.size is not None and path.stat().st_size!=job.size:return False
-        digests={name:hashlib.new(name) for name,expected in (('sha1',job.sha1),('sha256',job.sha256)) if expected}
+        digests={name:hashlib.new(name) for name in job.checksums()}
         with path.open('rb') as source:
             for block in iter(lambda:source.read(256*1024),b''):
                 if job.cancel_event is not None and job.cancel_event.is_set():raise DownloadCancelled('已取消校验')

@@ -15,24 +15,37 @@ class WorldDataPacks(QDialog):
         self.navigation_title=tr('数据包 · ')+world.name;self.setWindowTitle(self.navigation_title)
         body=column(self,24,12);bar=row();bar.addWidget(button(tr('导入'),self.add,'soft','plus'))
         bar.addWidget(button(tr('下载'),self.search_online,glyph='download'))
-        bar.addWidget(button(tr('打开目录'),self.open_folder,glyph='folder'));bar.addWidget(button(tr('刷新'),self.refresh,glyph='refresh'));bar.addStretch();body.addLayout(bar)
+        bar.addWidget(button(tr('打开目录'),self.open_folder,glyph='folder'));bar.addWidget(button(tr('刷新'),self.refresh,glyph='refresh'));self.query=QLineEdit();self.query.setPlaceholderText(tr('搜索数据包'));self.query.setClearButtonEnabled(True)
+        bar.addWidget(self.query,1);body.addLayout(bar)
+        self.rows=[]
+        self.query.textChanged.connect(self.filter_rows)
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         container=QWidget();self.results=column(container,0,0);self.results.addStretch();scroll.setWidget(container);body.addWidget(scroll,1)
         self.status=label('','muted');body.addWidget(self.status)
         self.refresh()
 
+    def filter_rows(self):
+        query=self.query.text().strip().casefold()
+        matched=False
+        for widget,text in self.rows:
+            visible=query in text
+            widget.setVisible(visible)
+            matched=matched or visible
+        self.status.setText(tr('没有匹配结果') if self.rows and not matched else '')
+
     def refresh(self):
         self.generation+=1;generation=self.generation;self.status.setText(tr('正在读取…'))
         def done(items):
             if not isValid(self) or generation!=self.generation:return
-            clear(self.results);self.status.setText('')
+            self.rows.clear();clear(self.results);self.status.setText('')
             if not items:self.results.addWidget(Empty(tr('没有数据包'),'','package'));self.results.addStretch();return
             for entry in items:
                 item=ContentRow(entry.path.name,entry.description,'package')
                 item.action(tr('打开所在目录'),lambda:self.owner.open_folder(self.folder),'folder')
                 item.action(tr('移入恢复中心'),lambda p=entry.path:self.remove(p),'trash','danger')
                 self.results.addWidget(item)
-            self.results.addStretch()
+                self.rows.append((item,(entry.path.name+' '+entry.description).casefold()))
+            self.filter_rows();self.results.addStretch()
         self.owner.tasks.submit(lambda job:scan(self.folder),done,lambda error:self.owner.error(error) if isValid(self) else None)
 
     def open_folder(self):

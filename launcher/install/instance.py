@@ -1,5 +1,5 @@
 """Publish one complete game instance; intermediate versions stay in staging."""
-import copy,json,shutil,tempfile,uuid
+import copy,json,shutil,tempfile,time,uuid
 from pathlib import Path
 from ..download import DownloadCancelled
 from ..safety import component
@@ -9,6 +9,27 @@ def next_instance_id(repo,name):
     name=component(name);ident=name;number=2
     while repo.version_dir(ident).exists():ident=f'{name}-{number}';number+=1
     return ident
+
+
+def publish_instance(source, target, cancel=None):
+    """Move the completed instance into place, retrying transient Windows file locks."""
+    message = '安装已取消'
+    for attempt in range(7):
+        if cancel is not None and cancel.is_set():
+            raise DownloadCancelled(message)
+        if target.exists() or target.is_symlink():
+            raise FileExistsError('安装期间目标目录被占用：' + target.name)
+        try:
+            source.rename(target)
+            return
+        except OSError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 6:
+                raise
+        delay = min(.02 * 2**attempt, .4)
+        if cancel is None:
+            time.sleep(delay)
+        elif cancel.wait(delay):
+            raise DownloadCancelled(message)
 
 
 def install_instance(repo,game,kind,loader_version,target_id,request_id=None,on_stage=None,on_progress=None,cancel=None):
@@ -75,7 +96,6 @@ def install_instance(repo,game,kind,loader_version,target_id,request_id=None,on_
                 old_json.unlink();old_jar.rename(source/f'{target_id}.jar')
             (source/f'{target_id}.json').write_text(json.dumps(raw,ensure_ascii=False,indent=2),encoding='utf-8')
             check();repo.versions_dir.mkdir(parents=True,exist_ok=True)
-            if target.exists():raise FileExistsError('安装期间目标目录被占用')
-            source.rename(target)
+            publish_instance(source,target,cancel)
     repo.invalidate_library_cache()
     return target_id

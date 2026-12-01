@@ -1,10 +1,11 @@
 """Shared flat choice popups, preserving QComboBox models and native signals."""
 from .i18n import tr
-from PySide6.QtCore import Qt,QPoint,QRectF,QSize,QEvent,QSortFilterProxyModel
+from PySide6.QtCore import Qt,QPoint,QRectF,QSize,QEvent,QSortFilterProxyModel,QVariantAnimation
 from PySide6.QtGui import QColor,QPainter,QPen,QFont,QFontMetrics,QPainterPath
 from PySide6.QtWidgets import (QFrame,QComboBox,QListView,QLineEdit,QVBoxLayout,
     QStyledItemDelegate,QStyle,QStyleOptionComboBox,QMenu)
 from .theme import config_for,paint_color,surface_opacity,appearance_values,contrasting_accent,effective_accent,corner,text_size,row_height,preference
+from .motion import smooth_curve,motion_enabled
 
 
 def accent_for(widget):
@@ -14,12 +15,18 @@ def accent_for(widget):
 
 def paint_popup(widget,painter,radius=12):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    fill=paint_color(widget,'surface');factor=surface_opacity(config_for(widget));fill.setAlpha(round(252*factor))
-    border=paint_color(widget,'icon');border.setAlpha(round(50*factor))
+    config=config_for(widget);factor=surface_opacity(config)
+    dark=appearance_values(config)['color_mode']=='dark'
+    fill=paint_color(widget,'surface');fill.setAlpha(round((250 if dark else 253)*factor))
+    border=paint_color(widget,'border_strong');border.setAlpha(round((175 if dark else 190)*factor))
     painter.setPen(QPen(border,1));painter.setBrush(fill)
     rect=QRectF(widget.rect()).adjusted(.5,.5,-.5,-.5)
     rounding=min(corner(widget,radius),rect.width()/2,rect.height()/2)
     painter.drawRoundedRect(rect,rounding,rounding)
+    if rounding>=2:
+        inner=QColor(255,255,255,round((16 if dark else 120)*factor))
+        painter.setPen(QPen(inner,1));painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect.adjusted(1,1,-1,-1),max(0,rounding-1),max(0,rounding-1))
 
 
 class ChoiceDelegate(QStyledItemDelegate):
@@ -74,7 +81,9 @@ class ChoicePopup(QFrame):
         p=QPainter(self);paint_popup(self,p);p.end()
 
     def hideEvent(self,event):
-        super().hideEvent(event);QComboBox.hidePopup(self.owner);self.owner.update()
+        super().hideEvent(event);QComboBox.hidePopup(self.owner)
+        if hasattr(self.owner,'_animate_open'):self.owner._animate_open(0.0)
+        self.owner.update()
 
     def choose(self,index):
         if not index.isValid() or not index.flags() & Qt.ItemFlag.ItemIsEnabled:return
@@ -122,6 +131,37 @@ class ChoiceComboBox(QComboBox):
     def __init__(self,parent=None):
         super().__init__(parent);self.choice_popup=None;self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.open_amount=0.0;self.hover_amount=0.0
+        self._open_anim=QVariantAnimation(self);self._open_anim.setDuration(160);self._open_anim.setEasingCurve(smooth_curve())
+        self._open_anim.valueChanged.connect(lambda v:(setattr(self,'open_amount',float(v)),self.update()))
+        self._hover_anim=QVariantAnimation(self);self._hover_anim.setDuration(140);self._hover_anim.setEasingCurve(smooth_curve())
+        self._hover_anim.valueChanged.connect(lambda v:(setattr(self,'hover_amount',float(v)),self.update()))
+
+    def _animate_open(self,target):
+        self._open_anim.stop()
+        if not motion_enabled(self):self.open_amount=target;self.update();return
+        dur=max(1,round(int(preference(config_for(self),'animation_duration',200))*.8))
+        self._open_anim.setDuration(dur);self._open_anim.setStartValue(self.open_amount);self._open_anim.setEndValue(target);self._open_anim.start()
+
+    def _animate_hover(self,target):
+        self._hover_anim.stop()
+        if not motion_enabled(self):self.hover_amount=target;self.update();return
+        dur=max(1,round(int(preference(config_for(self),'animation_duration',200))*.7))
+        self._hover_anim.setDuration(dur);self._hover_anim.setStartValue(self.hover_amount);self._hover_anim.setEndValue(target);self._hover_anim.start()
+
+    def settle_motion(self):
+        self._open_anim.stop();self._hover_anim.stop()
+        opened=bool(self.choice_popup is not None and self.choice_popup.isVisible())
+        self.open_amount=1.0 if opened else 0.0
+        self.hover_amount=1.0 if self.underMouse() and self.isEnabled() else 0.0
+        self.update()
+
+    def enterEvent(self,event):
+        if self.isEnabled():self._animate_hover(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self,event):
+        self._animate_hover(0.0);super().leaveEvent(event)
 
     def wheelEvent(self,event):
         # Scrolling a page must not silently change an unfocused preference.
@@ -131,10 +171,12 @@ class ChoiceComboBox(QComboBox):
     def showPopup(self):
         if not self.count() or not self.isEnabled():return
         if self.choice_popup is None:self.choice_popup=ChoicePopup(self)
+        self._animate_open(1.0)
         self.choice_popup.open()
 
     def hidePopup(self):
         if self.choice_popup is not None:self.choice_popup.hide()
+        self._animate_open(0.0)
         super().hidePopup();self.update()
 
     def mousePressEvent(self,event):
@@ -145,16 +187,24 @@ class ChoiceComboBox(QComboBox):
     def paintEvent(self,event):
         option=QStyleOptionComboBox();self.initStyleOption(option)
         option.subControls=QStyle.SubControl.SC_ComboBoxFrame
-        p=QPainter(self);self.style().drawComplexControl(QStyle.ComplexControl.CC_ComboBox,option,p,self)
-        rect=QRectF(self.rect()).adjusted(12,0,-32,0)
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.style().drawComplexControl(QStyle.ComplexControl.CC_ComboBox,option,p,self)
+        if self.isEnabled() and self.hover_amount>0:
+            config=config_for(self);factor=surface_opacity(config)
+            dark=appearance_values(config)['color_mode']=='dark'
+            tint=paint_color(self,'hover') if self.property('choiceAlignRight') else (QColor(255,255,255) if dark else QColor(0,0,0))
+            tint.setAlpha(round((18 if self.property('choiceAlignRight') else 12)*self.hover_amount*factor))
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(tint)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),corner(self,7),corner(self,7))
+        rect=QRectF(self.rect()).adjusted(12,0,-30,0)
         color=option.palette.color(self.foregroundRole());p.setPen(color);p.setFont(self.font())
         decoration=self.itemIcon(self.currentIndex())
         if not decoration.isNull():decoration.paint(p,int(rect.left()),int(rect.center().y()-9),18,18);rect.adjust(26,0,0,0)
         alignment=Qt.AlignmentFlag.AlignRight if self.property('choiceAlignRight') else Qt.AlignmentFlag.AlignLeft
         p.drawText(rect,alignment|Qt.AlignmentFlag.AlignVCenter,QFontMetrics(self.font()).elidedText(self.currentText(),Qt.TextElideMode.ElideRight,int(rect.width())))
-        p.setRenderHint(QPainter.RenderHint.Antialiasing);p.setPen(QPen(color,1.5,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
-        x=self.width()-17;y=self.height()/2;opened=self.choice_popup is not None and self.choice_popup.isVisible()
-        path=QPainterPath();path.moveTo(x-4,y+(2 if opened else -2));path.lineTo(x,y+(-2 if opened else 2));path.lineTo(x+4,y+(2 if opened else -2));p.drawPath(path);p.end()
+        p.setPen(QPen(color,1.5,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
+        x=self.width()-15.0;y=self.height()/2.0;dy=2.0*(1.0-2.0*self.open_amount)
+        path=QPainterPath();path.moveTo(x-4.0,y-dy);path.lineTo(x,y+dy);path.lineTo(x+4.0,y-dy);p.drawPath(path);p.end()
 
 
 class ActionMenu(QMenu):

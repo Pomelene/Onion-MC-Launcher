@@ -53,18 +53,21 @@ class InstallDialog(QDialog):
 
     def render_versions(self,*args):
         selected=self.version.text().strip();self.tree.clear();query=self.query.text().strip().lower()
+        rows=[];current=None
         for entry in self.entries:
             if query not in entry.id.lower() or not self.snapshots.isChecked() and entry.type!='release':continue
             kind={'release':tr('正式版'),'snapshot':tr('快照'),'old_alpha':'Alpha','old_beta':'Beta'}.get(entry.type,entry.type)
             date=str(entry.release_time or '')[:10];detail=' · '.join(value for value in (kind if self.snapshots.isChecked() else '',date) if value) or kind
             item=QTreeWidgetItem([entry.id]);item.setData(0,META_ROLE,detail)
-            item.setData(0,Qt.ItemDataRole.UserRole,entry.id);self.tree.addTopLevelItem(item)
-            if entry.id==selected:self.tree.setCurrentItem(item)
+            item.setData(0,Qt.ItemDataRole.UserRole,entry.id);rows.append(item)
+            if entry.id==selected:current=item
+        self.tree.addTopLevelItems(rows)
+        if current is not None:self.tree.setCurrentItem(current)
 
     def choose(self,item,previous=None):
         if item:self.version.setText(item.data(0,Qt.ItemDataRole.UserRole))
 
-    def fetch(self):
+    def fetch(self,force=False):
         if self.loading or not self.active:return
         self.loading=True;self.retry.setEnabled(False);self.status.setText(tr('正在获取版本列表…'));self.status.show();repo=self.launcher.repo
         def done(manifest):
@@ -75,10 +78,10 @@ class InstallDialog(QDialog):
         def failed(error):
             self.loading=False
             if self.active:self.retry.setEnabled(True);self.status.setText(tr('获取失败，请刷新重试'));self.status.show()
-        self.launcher.tasks.submit(lambda job:repo.fetch_manifest(),done,failed)
+        self.launcher.tasks.submit(lambda job:repo.fetch_manifest(force=True) if force else repo.fetch_manifest(),done,failed)
 
     def refresh(self):
-        self.fetch()
+        self.fetch(force=True)
         if self.loader.currentData()!='vanilla':self.fetch_loaders()
 
     def install(self):
@@ -104,7 +107,7 @@ class InstallDialog(QDialog):
         owner=self.launcher
         def start():
             if owner.repo is not repo:owner.error(tr('游戏目录已切换，请回到原目录重新安装'));return
-            return owner.task(tr('安装 ')+version,work,installed,retry=start,task_repo=repo,task_instance=target_id)
+            return owner.task(tr('安装')+' · '+name,work,installed,retry=start,task_repo=repo,task_instance=target_id)
         if start():self.accept()
 
     def choose_loader(self,item):

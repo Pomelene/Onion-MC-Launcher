@@ -4,7 +4,7 @@ import time
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtWidgets import QWidget,QTreeWidgetItem,QPlainTextEdit
 from .lists import FlatTreeWidget,DETAIL_ROLE,META_ROLE
-from .widgets import column,row,button,TaskDialog,icon_button,menu_button
+from .widgets import column,row,label,button,TaskDialog,icon_button,menu_button
 
 
 class TaskCenter(QWidget):
@@ -16,18 +16,25 @@ class TaskCenter(QWidget):
         self.details_button=icon_button(tr('任务详情'),self.toggle_details,'info');toolbar.addWidget(self.details_button)
         toolbar.addWidget(menu_button(lambda:[(tr('清除已结束记录'),self.clear)]));body.addLayout(toolbar)
         self.tree=FlatTreeWidget();self.tree.entities();body.addWidget(self.tree,1)
+        self.empty=label(tr('暂无任务'),'muted');self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter);body.addWidget(self.empty,1)
         self.detail=QPlainTextEdit();self.detail.setReadOnly(True);self.detail.setMaximumHeight(150);self.detail.hide();body.addWidget(self.detail)
         self.tree.currentItemChanged.connect(lambda *_:self.selection());self.tree.itemDoubleClicked.connect(lambda *_:self.toggle_details())
-        self.timer=QTimer(self);self.timer.setInterval(500);self.timer.timeout.connect(self.refresh);self.timer.start();self.refresh()
+        self.timer=QTimer(self);self.timer.setInterval(500);self.timer.timeout.connect(self.refresh);self.refresh()
+
+    def showEvent(self,event):
+        super().showEvent(event);self.refresh();self.timer.start()
+
+    def hideEvent(self,event):
+        self.timer.stop();super().hideEvent(event)
 
     def current(self):
         node=self.tree.currentItem();key=node.data(0,Qt.ItemDataRole.UserRole) if node else None
         return next((v for v in self.owner.task_history.items if v['id']==key),None)
 
     def refresh(self):
-        if not self.isVisible() and self.tree.topLevelItemCount():return
         names={'running':tr('进行中'),'cancelling':tr('正在取消'),'complete':tr('已完成'),'failed':tr('失败'),'cancelled':tr('已取消'),'interrupted':tr('已中断')}
         records=list(reversed(self.owner.task_history.items));keys={i['id'] for i in records}
+        self.tree.setVisible(bool(records));self.empty.setVisible(not records)
         self.tree.blockSignals(True)
         for key in list(self.nodes):
             if key not in keys:self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(self.nodes.pop(key)))

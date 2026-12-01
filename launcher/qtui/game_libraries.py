@@ -2,10 +2,10 @@
 from .i18n import tr
 from pathlib import Path
 from PySide6.QtCore import Qt,QRectF
-from PySide6.QtGui import QPainter,QColor
+from PySide6.QtGui import QPainter,QColor,QPen
 from PySide6.QtWidgets import QWidget,QFileDialog,QInputDialog,QScrollArea
 from .widgets import column,row,label,button,NavigationItem,control_accent
-from .theme import config_for,surface_opacity,corner
+from .theme import config_for,surface_opacity,corner,appearance_values
 from .choices import ActionMenu
 from ..game_libraries import GameLibraries
 from ..storage import directory_key
@@ -15,19 +15,27 @@ class LibraryItem(NavigationItem):
     def paintEvent(self,event):
         if self.isChecked():
             painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            color=QColor(control_accent(self));color.setAlpha(round(38*surface_opacity(config_for(self))))
-            painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(color)
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(2,3,-2,-3),corner(self,8),corner(self,8));painter.end()
+            config=config_for(self);factor=surface_opacity(config);dark=appearance_values(config)['color_mode']=='dark'
+            accent=QColor(control_accent(self))
+            fill=QColor(accent);fill.setAlpha(round((38 if dark else 34)*factor))
+            rim=QColor(accent);rim.setAlpha(round((48 if dark else 56)*factor))
+            rect=QRectF(self.rect()).adjusted(10.5,2.5,-10.5,-2.5);radius=corner(self,8)
+            painter.setPen(QPen(rim,1));painter.setBrush(fill);painter.drawRoundedRect(rect,radius,radius)
+            pill_h=min(16.0,max(10.0,rect.height()-20.0))
+            pill=QRectF(rect.left()+2.0,rect.center().y()-pill_h/2.0,2.5,pill_h)
+            indicator=QColor(accent);indicator.setAlpha(round(220*factor))
+            painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(indicator);painter.drawRoundedRect(pill,1.25,1.25)
+            painter.end()
         super().paintEvent(event)
 
 
 class LibraryRail(QWidget):
     def __init__(self,window):
-        super().__init__();self.window=window;self.setFixedWidth(220);body=column(self,12,6)
-        title=row();title.addWidget(label(tr('游戏文件夹'),'heading'),1)
-        add=button('',self.add,glyph='plus');add.setToolTip(tr('添加游戏文件夹'));add.setAccessibleName(tr('添加游戏文件夹'));title.addWidget(add);body.addLayout(title)
+        super().__init__();self.window=window;self.setFixedWidth(220);body=column(self,0,6)
+        title=row(spacing=6);title.setContentsMargins(20,4,12,2);title.addWidget(label(tr('游戏文件夹'),'eyebrow'),1)
+        add=button('',self.add,glyph='plus');add.setFixedSize(28,28);add.setStyleSheet('padding:0;');add.setToolTip(tr('添加游戏文件夹'));add.setAccessibleName(tr('添加游戏文件夹'));title.addWidget(add);body.addLayout(title)
         scroll=QScrollArea();scroll.setFrameShape(scroll.Shape.NoFrame);scroll.setWidgetResizable(True);body.addWidget(scroll,1)
-        items=QWidget();listing=column(items,0,4);scroll.setWidget(items)
+        items=QWidget();listing=column(items,0,2);scroll.setWidget(items)
         current=directory_key(window.repo.game_dir);self.buttons={}
         for entry in window.game_libraries.entries():
             path=entry['path'];available=Path(path).is_dir();key=directory_key(path)
@@ -35,8 +43,12 @@ class LibraryRail(QWidget):
             item.setChecked(key==current);item.setToolTip(str(path));item.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             item.customContextMenuRequested.connect(lambda point,p=path,w=item:self.context(w,point,p))
             listing.addWidget(item);self.buttons[key]=item
-        listing.addStretch();body.addWidget(button(tr('全部实例总览'),window.open_instance_overview,'soft','grid'));body.addWidget(button(tr('添加游戏文件夹'),self.add,glyph='plus'))
-        body.addWidget(label(tr('右键可重命名或移出列表'),'muted',True))
+        listing.addStretch()
+        footer=column(spacing=6);footer.setContentsMargins(12,6,12,2)
+        footer.addWidget(button(tr('全部实例总览'),window.open_instance_overview,'soft','grid'))
+        footer.addWidget(button(tr('添加游戏文件夹'),self.add,glyph='plus'))
+        hint=label(tr('右键可重命名或移出列表'),'muted',True);hint.setContentsMargins(4,2,4,0);footer.addWidget(hint)
+        body.addLayout(footer)
 
     def add(self):
         path=QFileDialog.getExistingDirectory(self,tr('添加游戏文件夹'),str(self.window.repo.game_dir))

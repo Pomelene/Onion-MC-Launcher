@@ -370,4 +370,6 @@ EN.update({
  '收藏此实例':'Favorite this instance','文件移除后进入恢复中心，可在原位置不存在时恢复。':'Removed files go to Recovery and can be restored if the original path is available.',
  '未安装':'Not installed','标签（逗号分隔）':'Tags (comma-separated)','移除当前实例':'Remove current instance',
  '维护与恢复':'Maintenance and recovery',
+ '存档文件夹':'Saves folder','日志文件夹':'Logs folder','崩溃报告文件夹':'Crash reports folder',
+ '暂无任务':'No tasks yet',
 })

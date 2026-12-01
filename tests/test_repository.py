@@ -14,6 +14,23 @@ def _repo(root: Path) -> GameRepository:
     return GameRepository(cfg)
 
 
+def test_manifest_survives_restart_but_explicit_refresh_uses_network():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        repo=_repo(root)
+        data={'versions':[{'id':'first','type':'release','url':'https://example.com/game.json'}]}
+        with patch.object(repo.downloader,'fetch_json',return_value=data):
+            assert repo.fetch_manifest().find('first')
+        repo=GameRepository(repo.config)
+        with patch.object(repo.downloader,'fetch_json',side_effect=AssertionError('unexpected network')):
+            assert repo.fetch_manifest().find('first')
+        data['versions'][0]['id']='second'
+        with patch.object(repo.downloader,'fetch_json',return_value=data) as request:
+            assert repo.fetch_manifest(force=True).find('second')
+            request.assert_called_once()
+
+
 def test_verify_detects_tamper():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)

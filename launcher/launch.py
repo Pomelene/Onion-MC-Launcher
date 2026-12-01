@@ -228,7 +228,7 @@ class ManagedProcess:
 
     def _pump(self, stream, is_error: bool) -> None:
         try:
-            from .crash import redact
+            from .crash import decode_log, redact
             discarding=False
             for raw in iter(lambda:stream.readline(256*1024), b""):
                 complete=raw.endswith(b'\n')
@@ -238,7 +238,7 @@ class ManagedProcess:
                     discarding=True
                     if self._on_log:self._on_log('[日志行过长，已省略]',is_error)
                     continue
-                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                line = decode_log(raw).rstrip("\r\n")
                 if self._on_log:
                     self._on_log(redact(line), is_error)
         except (OSError, ValueError):

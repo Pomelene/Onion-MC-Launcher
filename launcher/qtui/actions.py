@@ -4,7 +4,6 @@ from .lists import FlatTreeWidget as QTreeWidget,DETAIL_ROLE
 
 import json
 import shlex
-import time
 from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog,QFormLayout,QLineEdit,QComboBox,QInputDialog,QCheckBox,
@@ -43,10 +42,10 @@ class Actions:
         if not self.flush_settings():return
         vid=self.selected_version
         if not vid:self.install_dialog();return
-        if self.launch_pending or self.process and self.process.proc.poll() is None:self.error(tr('游戏已在运行或启动准备中。'));return
+        if self.launch_pending or self.process is not None:self.error(tr('游戏已在运行或启动准备中。'));return
         record=self.accounts.current()
         if not record:self.open_accounts();return
-        self.launch_pending=True;self.running_version=vid
+        self.launch_pending=True;self.early_game_exit=None;self.running_version=vid
         self.running_instance_store=self.instances
         repo=self.repo;overrides=self.version_settings.resolve(vid,self.config_obj)
         def work(job):
@@ -90,17 +89,21 @@ class Actions:
                 if fresh.access_token and fresh.access_token!='0':text=text.replace(fresh.access_token,tr('[已隐藏令牌]'))
                 self.game_log.emit(text,is_error)
             job.emit(tr('正在创建游戏进程'))
-            process=launch(repo,rv,account,settings,str(java.path),on_log=logged,on_exit=lambda code:self.game_exit.emit(code),cancel=job.cancel)
-            if job.cancel.is_set():process.stop();self.stop_offline_skin();raise RuntimeError(tr('启动已取消'))
-            return process
+            return launch(repo,rv,account,settings,str(java.path),on_log=logged,on_exit=lambda code:self.game_exit.emit(code),cancel=job.cancel)
         def done(process):
-            self.launch_pending=False;self.process=process;self.running_instance_store.record_launch(vid);self.refresh_account()
-            if job.cancel.is_set():process.stop();return
-            if process.proc.poll() is None:
-                self.started_at=time.time();self.status.setText(tr('正在运行 · ')+self.instances.display_name(vid))
+            self.launch_pending=False;self.process=process
+            if job.cancel.is_set():
+                process.stop()
+            else:
+                self.started_at=process.started_at
+                self.running_instance_store.record_launch(vid);self.refresh_account()
+            if self.early_game_exit is not None:
+                self.exited(self.early_game_exit)
+            elif not job.cancel.is_set() and process.proc.poll() is None:
+                self.status.setText(tr('正在运行 · ')+self.instances.display_name(vid))
                 if self.config_obj.get('show_launch_logs'):self.navigate('logs')
                 if self.config_obj.get('close_after_launch'):self.hide()
-        job=self.task(tr('准备启动'),work,done)
+        job=self.task(tr('准备启动')+' · '+self.instances.display_name(vid),work,done,task_repo=repo,task_instance=vid)
         if not job:self.launch_pending=False
         else:
             # Any failed preparation must release the UI launch guard.
@@ -187,7 +190,10 @@ class Actions:
         path,_=QFileDialog.getOpenFileName(self,tr('导入整合包'),'',tr('整合包 (*.mrpack *.zip)'))
         if not path:return
         from ..modpack import import_modpack
-        self.task(tr('导入整合包'),lambda job:import_modpack(self.repo,Path(path),job.emit,lambda a,b:job.emit((a,b))),self.installed)
+        repo=self.repo;archive=Path(path)
+        self.task(tr('导入整合包')+' · '+archive.name,
+                  lambda job:import_modpack(repo,archive,job.emit,lambda a,b:job.emit((a,b))),
+                  self.installed,task_repo=repo,task_instance='')
 
     def export_modpack(self,vid):
         dialog=QDialog(self);dialog.setWindowTitle(tr('导出整合包'));dialog.navigation_title=tr('导出整合包')
@@ -208,12 +214,15 @@ class Actions:
             def work(job):
                 repo.assert_idle(vid)
                 return export_mrpack(repo,vid,Path(path),pack_name,pack_version=pack_version,selected=selected,cancel=job.cancel,progress=job.emit)
-            if self.task(tr('导出整合包'),work,lambda out:self.status.setText(tr('已导出 · ')+str(out)),task_repo=repo,task_instance=vid):dialog.accept()
+            if self.task(tr('导出整合包')+' · '+pack_name,work,lambda out:self.status.setText(tr('已导出 · ')+str(out)),task_repo=repo,task_instance=vid):dialog.accept()
         actions.addWidget(button(tr('导出'),export,'primary','download'));body.addLayout(actions);self.show_subpage(dialog)
 
     def verify_version(self,vid):
-        self.task(tr('校验游戏文件'),lambda job:self.repo.verify(vid),
-                  lambda problems:QMessageBox.information(self,tr('校验结果'),'\n'.join(problems[:30]) if problems else tr('文件完整。')),False)
+        repo=self.repo
+        def work(job):
+            return repo.verify(vid,deep=True,cancel=job.cancel)
+        self.task(tr('校验游戏文件')+' · '+self.instances.display_name(vid),work,
+                  lambda problems:QMessageBox.information(self,tr('校验结果'),'\n'.join(problems[:30]) if problems else tr('文件完整。')),False,task_repo=repo,task_instance=vid)
 
     def delete_version(self,vid):
         if QMessageBox.question(self,tr('移除实例'),f"{tr('将 ')}{vid}{tr(' 移入恢复中心？\n文件会保留，可恢复；不会直接删除。')}")==QMessageBox.StandardButton.Yes:

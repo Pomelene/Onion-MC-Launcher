@@ -62,3 +62,16 @@ def test_legacy_minecraft_arguments():
         rv = r.resolve("1.8")
         assert rv.minecraft_args == "--width ${resolution_width}"
         assert rv.uses_new_arguments is False
+
+
+def test_jvm_only_child_preserves_legacy_game_arguments_and_bom():
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        resolver=VersionResolver(Path(d))
+        _write(resolver,'old',{'id':'old','minecraftArguments':'--demo'})
+        _write(resolver,'child',{'inheritsFrom':'old','arguments':{'jvm':['-Dchild=true']}})
+        path=resolver.json_path('child')
+        path.write_bytes(b'\xef\xbb\xbf'+path.read_bytes())
+        version=resolver.resolve('child')
+        assert version.minecraft_args=='--demo' and version.jvm_args==['-Dchild=true']

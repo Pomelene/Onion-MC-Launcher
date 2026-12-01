@@ -51,9 +51,9 @@ class InstancePicker(QDialog):
         super().__init__(launcher,Qt.WindowType.Popup|Qt.WindowType.FramelessWindowHint);self.launcher=launcher;self.resize(400,420)
         self.setObjectName('instancePicker');self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground,True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay,True)
-        body=column(self,14,10);heading=row();heading.addWidget(label(tr('选择实例'),'heading'),1);self.count=label('','muted');heading.addWidget(self.count);body.addLayout(heading)
+        body=column(self,16,10);heading=row();heading.addWidget(label(tr('选择实例'),'heading'),1);self.count=label('','pill');heading.addWidget(self.count);body.addLayout(heading)
         self.query=QLineEdit();self.query.setPlaceholderText(tr('搜索实例'));self.query.setClearButtonEnabled(True);self.query.addAction(icon('search',paint_color(self,'icon')),QLineEdit.ActionPosition.LeadingPosition);body.addWidget(self.query)
-        from .choices import ChoiceComboBox
+        from .choices import ChoiceComboBox,paint_popup
         from ..game_libraries import GameLibraries
         from ..storage import directory_key
         self.library_choice=ChoiceComboBox()
@@ -75,10 +75,8 @@ class InstancePicker(QDialog):
         self.query.installEventFilter(self);self.tree.installEventFilter(self)
 
     def paintEvent(self,event):
-        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        fill=paint_color(self,'surface');factor=surface_opacity(config_for(self));fill.setAlpha(round(250*factor))
-        border=paint_color(self,'icon');border.setAlpha(round(55*factor));p.setPen(QPen(border,1));p.setBrush(fill)
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),corner(self,16),corner(self,16))
+        from .choices import paint_popup
+        p=QPainter(self);paint_popup(self,p,14);p.end()
 
     def eventFilter(self,watched,event):
         if event.type()==QEvent.Type.KeyPress:
@@ -91,8 +89,8 @@ class InstancePicker(QDialog):
     def filter(self):
         w=self.launcher;query=self.query.text().strip().lower();self.tree.clear()
         for vid in sorted(w.versions,key=lambda v:(not w.instances.get(v).favorite,w.instances.display_name(v).casefold(),v.casefold())):
-            if query not in (vid+' '+w.instances.display_name(vid)+' '+w.instances.get(vid).group+' '+' '.join(w.instances.get(vid).tags)).lower():continue
-            kind=w.kinds.get(vid,tr('原版'));version=vid[:-(len(kind)+1)] if vid.casefold().endswith('-'+kind.casefold()) else vid
+            if query not in (vid+' '+w.base_versions.get(vid,'')+' '+w.instances.display_name(vid)+' '+w.instances.get(vid).group+' '+' '.join(w.instances.get(vid).tags)).lower():continue
+            kind=tr(w.kinds.get(vid,'原版'));version=w.base_versions.get(vid,'')
             detail=' · '.join(part for part in (version,kind,w.instances.get(vid).group,*w.instances.get(vid).tags) if part)
             item=QTreeWidgetItem([('★ ' if w.instances.get(vid).favorite else '')+w.instances.display_name(vid)]);item.setData(0,Qt.ItemDataRole.UserRole,vid);item.setData(0,Qt.ItemDataRole.UserRole+1,detail)
             item.setToolTip(0,w.instances.display_name(vid)+'\n'+vid+' · '+kind);self.tree.addTopLevelItem(item)
@@ -117,7 +115,7 @@ class InstancePicker(QDialog):
 class InstanceWorkspace(QWidget):
     def __init__(self,launcher,vid):
         super().__init__();self.launcher=launcher;self.vid=vid;self.pages={};self.buttons={}
-        body=column(self,12,0);self.stack=QStackedWidget();body.addWidget(self.stack,1)
+        body=column(self,0,0);body.setContentsMargins(24,18,24,20);self.stack=QStackedWidget();body.addWidget(self.stack,1)
         from .settings import SettingsEditor
         self.editor=SettingsEditor(launcher,vid,flat=True);self.pages['game']=self.editor;self.stack.addWidget(self.editor)
 

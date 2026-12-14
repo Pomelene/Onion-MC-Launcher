@@ -58,6 +58,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'tmp',prefix='ui-choices-') as directo
             assert field.width()>=360 and field.width()>field.parentWidget().width()/2
             for action in window.findChildren(QPushButton):
                 if action.property('settingAction') and action.parentWidget().objectName()=='settingRow':
+                    action.parentWidget().layout().activate()
                     assert action.width()>=140 and action.geometry().right()<=action.parentWidget().width()-16
             capture(window,f'qt-path-{mode}-{width}.png')
         window.open_settings_tab(editor.tab_names['下载与网络']);wait(lambda:not window.nav_motion.running)

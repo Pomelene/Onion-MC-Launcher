@@ -2,24 +2,15 @@
 from .i18n import tr
 import sys
 from pathlib import Path
-from PySide6.QtCore import QObject,QTimer,Qt,QRectF
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QObject,QTimer,Qt
 from PySide6.QtWidgets import QApplication,QDialog,QMessageBox
-from .widgets import column,row,label,button
+from .widgets import column,row,label,button,PromptDialog
 from .tasks import TaskManager
-from .theme import paint_color,corner
 from .choices import ChoiceComboBox
 from .. import updates
 
 
-class UpdateDialog(QDialog):
-    def paintEvent(self,event):
-        painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(paint_color(self,'base'))
-        painter.drawRoundedRect(QRectF(self.rect()),corner(self,12),corner(self,12))
-
-
-class UpdatePrompt(UpdateDialog):
+class UpdatePrompt(PromptDialog):
     def __init__(self,owner,release):
         super().__init__(owner);self.setWindowTitle(tr('启动器更新'));self.setFixedWidth(460)
         title=tr('发现新版本 ') if release.order>updates.LAUNCHER_UPDATE_ORDER else tr('切换到版本 ')
@@ -33,7 +24,7 @@ class UpdatePrompt(UpdateDialog):
         actions.addWidget(button(tr('下载并重启'),self.accept,'primary','download'));body.addLayout(actions)
         later.setDefault(True);later.setFocus()
 
-class VersionPicker(UpdateDialog):
+class VersionPicker(PromptDialog):
     def __init__(self,owner,releases):
         super().__init__(owner);self.setWindowTitle(tr('版本管理'));self.setFixedWidth(460)
         body=column(self,24,14);self.versions=ChoiceComboBox();self.versions.setAccessibleName(tr('启动器版本'))
@@ -64,6 +55,7 @@ class UpdateController(QObject):
         if not updates.can_install():return
         if updates.finish_previous_updates(sys.executable):
             QMessageBox.warning(self.owner,tr('启动器更新未完成'),tr('上次自动更新未完成，请重试或从 GitHub 手动下载。原程序备份保存在 .onion/updates。'))
+            return
         if self.owner.config_obj.get('check_launcher_updates'):self.check()
 
     def check(self,manual=False):

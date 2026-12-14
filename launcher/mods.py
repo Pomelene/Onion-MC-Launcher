@@ -14,6 +14,7 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass,replace
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from pathlib import Path
 from typing import Optional
@@ -139,18 +140,28 @@ def _read_mod_info(path: Path) -> ModInfo:
     return info
 
 
-def scan_mods(mods_dir: Path) -> list[ModInfo]:
-    """扫描模组目录（含已禁用的 .jar.disabled）。"""
+def scan_mods(mods_dir: Path, *, cancel=None) -> list[ModInfo]:
+    """Keep directory order deterministic, with bounded parallel archive reads."""
     if not mods_dir.exists():
         return []
-    result = []
+    suffixes = (".jar", ".zip", ".litemod", ".jar.disabled", ".zip.disabled", ".litemod.disabled")
     with os.scandir(mods_dir) as entries:
-        files=sorted((entry for entry in entries if entry.is_file(follow_symlinks=False)),key=lambda entry:entry.name)
-    for entry in files:
-        p=Path(entry.path)
-        if p.suffix.lower() in (".jar", ".zip", ".litemod") or p.name.lower().endswith((".jar.disabled", ".zip.disabled", ".litemod.disabled")):
-            result.append(read_mod_info(p,metadata=entry.stat(follow_symlinks=False)))
-    return result
+        files = sorted((entry for entry in entries if entry.name.lower().endswith(suffixes)
+                        and entry.is_file(follow_symlinks=False)), key=lambda entry: entry.name)
+
+    def read(entry):
+        if cancel is not None and cancel.is_set():
+            return None
+        try:
+            metadata = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return read_mod_info(Path(entry.path), metadata=metadata)
+
+    if len(files) < 16:
+        return list(filter(None, map(read, files)))
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="mod-info") as pool:
+        return list(filter(None, pool.map(read, files)))
 
 
 def set_mod_enabled(info: ModInfo, enabled: bool) -> ModInfo:

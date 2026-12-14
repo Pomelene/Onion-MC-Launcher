@@ -1,6 +1,6 @@
 """Qt pages delegate filesystem, network and installation work to existing services."""
 from .i18n import tr
-from .lists import FlatTreeWidget as QTreeWidget,DETAIL_ROLE,META_ROLE
+from .lists import FlatTreeWidget as QTreeWidget, DETAIL_ROLE, META_ROLE
 
 from pathlib import Path
 from .choices import ChoiceComboBox,ActionMenu
@@ -57,25 +57,55 @@ class Pages:
         toolbar=row();query=QLineEdit();self.library_search=query;query.setPlaceholderText(tr('搜索实例'));query.setClearButtonEnabled(True);query.setText(getattr(self,'library_query',''));toolbar.addWidget(query,1)
         kinds=ChoiceComboBox();kinds.addItems([tr('全部类型'),tr('原版'),'Fabric','Forge','NeoForge','Quilt','OptiFine','Legacy Fabric','LiteLoader']);kinds.setCurrentIndex(getattr(self,'library_kind',0))
         sort=ChoiceComboBox();sort.addItems([tr('名称排序'),tr('最近游玩'),tr('游玩时长')]);sort.setCurrentIndex(getattr(self,'library_sort',0))
-        kinds.setMaximumWidth(110);sort.setMaximumWidth(125)
         toolbar.addWidget(button(tr('安装'),self.install_dialog,'primary','plus'));toolbar.addWidget(menu_button(lambda:[(tr('导入整合包'),self.import_modpack),(tr('新建实例'),self.create_instance),(tr('恢复已移除文件'),self.recovery)]));body.addLayout(toolbar)
         filters=row();favorites=ChoiceComboBox();favorites.addItems([tr('全部实例'),tr('仅收藏')]);favorites.setCurrentIndex(int(getattr(self,'library_favorites_only',False)));self.library_favorites=favorites
         tags=ChoiceComboBox();tags.addItem(tr('全部标签'),'')
         for tag in sorted({tag for vid in self.versions for tag in self.instances.get(vid).tags},key=str.casefold):tags.addItem(tag,tag)
         tags.setCurrentIndex(max(0,tags.findData(getattr(self,'library_tag',''))));self.library_tags=tags
-        filters.addWidget(kinds);filters.addWidget(favorites);filters.addWidget(tags);tags.setVisible(tags.count()>1);filters.addWidget(sort);filters.addStretch();filters.addWidget(icon_button(tr('刷新实例'),self.reload_versions,'refresh'));body.addLayout(filters)
-        tree=QTreeWidget();self.version_tree=tree;tree.entities(2);tree.setMinimumHeight(180);body.addWidget(tree,1)
+        for selector in (kinds, favorites, tags, sort):
+            selector.setMinimumWidth(80)
+            selector.setMaximumWidth(180)
+        filters.addWidget(kinds)
+        filters.addWidget(favorites)
+        filters.addWidget(tags)
+        tags.setVisible(tags.count() > 1)
+        filters.addStretch()
+        filters.addWidget(sort)
+        filters.addWidget(icon_button(tr('刷新实例'), self.reload_versions, 'refresh'))
+        body.addLayout(filters)
+        tree = self.version_tree = QTreeWidget()
+        tree.instance_rows(2)
+        tree.setMinimumHeight(180)
+        body.addWidget(tree, 1)
         summary=label('','muted');summary.hide();body.addWidget(summary)
         def render():
             self.library_query=query.text();self.library_kind=kinds.currentIndex();self.library_sort=sort.currentIndex();tree.clear();text=query.text().strip().lower()
             self.library_favorites_only=bool(favorites.currentIndex());self.library_tag=tags.currentData() or ''
-            versions=[v for v in self.versions if (kinds.currentIndex()==0 or tr(self.kinds.get(v))==kinds.currentText()) and text in (v+' '+self.base_versions.get(v,'')+' '+self.instances.display_name(v)+' '+self.instances.get(v).group+' '+' '.join(self.instances.get(v).tags)).lower()]
-            versions=[v for v in versions if (not self.library_favorites_only or self.instances.get(v).favorite) and (not self.library_tag or self.library_tag in self.instances.get(v).tags)]
-            versions.sort(key=(lambda v:self.instances.display_name(v).lower()) if sort.currentIndex()==0 else (lambda v:self.instances.get(v).last_played) if sort.currentIndex()==1 else (lambda v:self.instances.get(v).play_seconds),reverse=sort.currentIndex()!=0)
-            versions.sort(key=lambda v:not self.instances.get(v).favorite)
-            for vid in versions:
-                meta=self.instances.get(vid)
-                detail=' · '.join(v for v in (self.base_versions.get(vid,''),tr(self.kinds.get(vid,'原版')),meta.group,*meta.tags) if v)
+            matches = []
+            for vid in self.versions:
+                if self.library_kind and tr(self.kinds.get(vid, '原版')) != kinds.currentText():
+                    continue
+                meta = self.instances.get(vid)
+                if self.library_favorites_only and not meta.favorite:
+                    continue
+                if self.library_tag and self.library_tag not in meta.tags:
+                    continue
+                if text:
+                    fields = (vid, self.base_versions.get(vid, ''), meta.display_name, meta.group, *meta.tags)
+                    if text not in ' '.join(fields).lower():
+                        continue
+                matches.append((vid, meta))
+            def sort_key(pair):
+                meta = pair[1]
+                if self.library_sort == 1:
+                    return meta.last_played
+                if self.library_sort == 2:
+                    return meta.play_seconds
+                return meta.display_name.casefold()
+            matches.sort(key=sort_key, reverse=bool(self.library_sort))
+            matches.sort(key=lambda pair: not pair[1].favorite)
+            for vid, meta in matches:
+                detail=' · '.join(v for v in (self.base_versions.get(vid,''),tr(self.kinds.get(vid,'原版')),meta.group if meta.group != '默认' else '',*meta.tags) if v)
                 item=QTreeWidgetItem([meta.display_name,'','']);item.setData(0,DETAIL_ROLE,detail);item.setData(0,Qt.ItemDataRole.UserRole,vid);item.setToolTip(0,vid+'\n'+detail+'\n'+meta.last_played_text())
                 if meta.icon:
                     icon_path=Path(meta.icon);icon_path=icon_path if icon_path.is_absolute() else self.root/icon_path
@@ -85,9 +115,12 @@ class Pages:
                     try:self.instances.update(version,favorite=checked)
                     except Exception as error:self.error(error)
                     render()
-                tree.setItemWidget(item,1,favorite_button(meta.favorite,mark));tree.setItemWidget(item,2,icon_button(tr('管理实例'),lambda version=vid:self.instance_settings(version),'settings'))
+                star = favorite_button(meta.favorite, mark)
+                manage_button = icon_button(tr('管理实例'), lambda version=vid: self.instance_settings(version), 'settings')
+                for column, control in enumerate((star, manage_button), start=1):
+                    tree.set_instance_action(item, column, control)
                 if vid==self.selected_version:tree.setCurrentItem(item)
-            summary.setText(tr('没有匹配的实例'));summary.setVisible(not versions)
+            summary.setText(tr('没有匹配的实例'));summary.setVisible(not matches)
         tree.setToolTip(tr('单击选择，双击返回首页；右键管理实例'))
         def chosen():
             item=tree.currentItem();return item.data(0,Qt.ItemDataRole.UserRole) if item else ''
@@ -242,7 +275,19 @@ class Pages:
         tabs.addWidget(button(tr('打开目录'),lambda:self.open_folder(self.repo.run_dir(vid)/content_kind),glyph='folder'));tabs.addWidget(button(tr('搜索安装'),lambda:self.open_content_download(content_kind),'soft','search'));body.addLayout(tabs)
         query=QLineEdit();query.setPlaceholderText(tr('搜索'));tabs.addWidget(query,1)
         holder=QWidget();results=column(holder,0,4);body.addWidget(holder)
-        repo=self.repo;visible_rows=[];scan_job=None
+        from PySide6.QtCore import QTimer
+        from shiboken6 import isValid
+        repo = self.repo
+        visible_rows = []
+        scan_job = None
+        pending_icons = set()
+        def cancel_pending(*_):
+            if scan_job:
+                scan_job.cancel_job()
+            for task in pending_icons:
+                task.cancel_job()
+        holder.destroyed.connect(cancel_pending)
+        self.cancel_content_scan = cancel_pending
         def filter_rows():
             text=query.text().strip().casefold()
             for widget,content,_state in visible_rows:widget.setVisible(text in content)
@@ -259,40 +304,84 @@ class Pages:
                 for info in selected:repo.assert_writable(info.path)
                 return set_mods_enabled(selected,enabled,job.cancel)
             self.task(tr('批量')+verb+tr('模组'),work,lambda count:(self.status.setText(f"{tr('已')}{verb} {count}{tr(' 个模组')}"),refresh()),task_repo=repo,task_instance=vid)
-        if content_kind=='mods':tabs.addWidget(menu_button(lambda:[(tr('启用搜索结果'),lambda:batch(True)),(tr('停用搜索结果'),lambda:batch(False))],tr('批量操作')))
+        if content_kind == 'mods':
+            batch_control = menu_button(lambda: [(tr('启用搜索结果'), lambda: batch(True)),
+                                                (tr('停用搜索结果'), lambda: batch(False))], tr('批量操作'))
+            tabs.addWidget(batch_control)
         def refresh():
             nonlocal scan_job
-            if scan_job:scan_job.cancel_job()
+            cancel_pending()
+            if content_kind == 'mods':
+                batch_control.setEnabled(False)
             key=kind.currentData();path=repo.run_dir(vid)/key;clear(results);visible_rows.clear()
             results.addWidget(label(tr('正在读取内容…'),'muted'))
             def scan(job):
                 from ..mods import scan_mods,scan_resourcepacks,scan_shaderpacks
-                from .content_icons import read_content_icon
-                items={'mods':scan_mods,'resourcepacks':scan_resourcepacks,'shaderpacks':scan_shaderpacks}[key](path) if path.exists() else []
+                if key == 'mods':
+                    items = scan_mods(path, cancel=job.cancel)
+                else:
+                    items = (scan_resourcepacks if key == 'resourcepacks' else scan_shaderpacks)(path)
                 items.sort(key=lambda i:(i.name.casefold(),i.path.name.casefold(),i.path.name))
-                rows=[]
-                for info in items:
-                    if job.cancel.is_set():break
-                    rows.append((info,read_content_icon(info.path)))
-                return rows
+                return [(info, info.size_text) for info in items if not job.cancel.is_set()]
+
+            def current():
+                return (submitted is scan_job and not submitted.cancel.is_set() and isValid(holder)
+                        and self.page_seq.get('mods') == seq and repo is self.repo)
+
+            def load_icons(icons):
+                paths = [path for _, path in icons]
+                def read(job):
+                    from .content_icons import read_content_icon
+                    for index, source in enumerate(paths):
+                        if job.cancel.is_set():
+                            break
+                        data = read_content_icon(source)
+                        if data:
+                            job.emit((index, data))
+                def apply_icon(result):
+                    index, data = result
+                    widget = icons[index][0]
+                    if current() and isValid(widget):
+                        widget.set_artwork(data)
+                def finished(_):
+                    pending_icons.discard(task)
+                task = self.tasks.submit(read, finished, finished, apply_icon, artwork=True)
+                pending_icons.add(task)
+
             def done(items):
-                if submitted is not scan_job or submitted.cancel.is_set() or self.page_seq.get('mods')!=seq or kind.currentData()!=key:return
-                clear(results);visible_rows.clear()
-                if not items:results.addWidget(Empty(tr('尚未添加内容'),tr('为当前实例下载适配的模组、资源包或光影。'),'package',tr('搜索安装'),lambda:self.open_content_download(content_kind)));return
-                for info,artwork in items:
+                if not current():
+                    return
+                clear(results)
+                visible_rows.clear()
+                if not items:
+                    results.addWidget(Empty(tr('尚未添加内容'),tr('为当前实例下载适配的模组、资源包或光影。'),'package',tr('搜索安装'),lambda:self.open_content_download(content_kind)))
+                    return
+                render_batch(items, 0)
+
+            def render_batch(items, start):
+                if not current():
+                    return
+                icons = []
+                end = min(len(items), start + 12)
+                for info, size_text in items[start:end]:
                     version=getattr(info,'version','');title=info.name+('  ·  '+version if version else '')
                     detail=getattr(info,'description','') or info.path.name
                     state=[info]
                     item=ContentRow(title,detail,{'mods':'package','resourcepacks':'grid','shaderpacks':'world'}[key],info.enabled if key=='mods' else None)
-                    item.text.setToolTip(title+'\n'+info.path.name+'\n'+info.size_text)
+                    item.text.setToolTip(title+'\n'+info.path.name+'\n'+size_text)
                     if item.check:item.check.clicked.connect(lambda checked=False,s=state,r=item:self.toggle_mod(s,vid,r))
-                    item.set_artwork(artwork)
+                    icons.append((item, info.path))
                     item.action(tr('打开所在目录'),lambda s=state:self.open_folder(s[0].path.parent),'folder')
                     item.action(tr('移入恢复中心'),lambda s=state:self.remove_content(s[0].path,vid,refresh),'trash','danger')
                     results.addWidget(item);visible_rows.append((item,(title+' '+detail+' '+getattr(info,'mod_id','')+' '+info.path.name).casefold(),state))
-                filter_rows()
+                    item.setVisible(query.text().strip().casefold() in visible_rows[-1][1])
+                load_icons(icons)
+                if end < len(items):
+                    QTimer.singleShot(1, holder, lambda: render_batch(items, end))
+                elif content_kind == 'mods':
+                    batch_control.setEnabled(True)
             def failed(error):
-                if scan_job is submitted and self.page_seq.get('mods')==seq and repo is self.repo:
+                if current():
                     clear(results);results.addWidget(Empty(tr('操作未完成'),str(error),'package',tr('重试'),refresh))
             scan_job=submitted=self.tasks.submit(scan,done,failed)
         tabs.insertWidget(0,button(tr('刷新'),refresh,glyph='history'));kind.currentIndexChanged.connect(refresh);refresh()

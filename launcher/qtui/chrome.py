@@ -177,6 +177,19 @@ class WindowTitle(QLabel):
         painter.end()
 
 
+def center_dialog(dialog):
+    owner = dialog.parentWidget()
+    if owner is None or not dialog.isWindow() or dialog.isMaximized():
+        return
+    owner = owner.window()
+    area = owner.screen().availableGeometry()
+    center = owner.frameGeometry().center()
+    x = center.x() - dialog.width() // 2
+    y = center.y() - dialog.height() // 2
+    dialog.move(max(area.left(), min(x, area.right() - dialog.width() + 1)),
+                max(area.top(), min(y, area.bottom() - dialog.height() + 1)))
+
+
 class DialogChromeManager(QObject):
     def sync_header(self,dialog):
         if dialog.minimumWidth()<320:dialog.setMinimumWidth(320)
@@ -217,6 +230,8 @@ class DialogChromeManager(QObject):
         if getattr(dialog,'_chrome_header',None) and dialog.isWindow():
             if event.type() in (QEvent.Type.Show,QEvent.Type.Resize,QEvent.Type.LayoutRequest):
                 self.sync_header(dialog)
+                if event.type() == QEvent.Type.Show:
+                    center_dialog(dialog)
             return False
         # Polish can run inside a standard dialog's C++ constructor, before its
         # final Python wrapper and layout exist. Wait for the posted request or
@@ -256,9 +271,15 @@ class DialogChromeManager(QObject):
         if dialog.property('opaqueDialog'):
             from .theme import paint_color
             style+=f'\nQDialog[opaqueDialog="true"] {{ background:{paint_color(dialog,"base").name()}; }}'
+        if dialog.property('compactPrompt'):
+            header.setObjectName('promptHeader')
+            line.setContentsMargins(22, 6, 6, 0)
+            style += "QDialog[compactPrompt=true], QWidget#promptHeader { background: transparent; border: 0; }"
         dialog.setStyleSheet(style)
         self.sync_header(dialog)
         header.show()
+        if event.type() == QEvent.Type.Show:
+            center_dialog(dialog)
         dialog._chrome_decorating=False
         if was_visible and not dialog.isVisible():dialog.show()
         return False

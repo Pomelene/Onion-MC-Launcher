@@ -120,7 +120,11 @@ class InstanceWorkspace(QWidget):
         self.editor=SettingsEditor(launcher,vid,flat=True);self.pages['game']=self.editor;self.stack.addWidget(self.editor)
 
     def open_tab(self,key):
-        w=self.launcher;w.instance_tab=key
+        w = self.launcher
+        if getattr(w, 'cancel_content_scan', None):
+            w.cancel_content_scan()
+            w.cancel_content_scan = None
+        w.instance_tab = key
         for name,item in self.buttons.items():item.setChecked(name==key)
         if key not in self.pages:
             if key=='screenshots':

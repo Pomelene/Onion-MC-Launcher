@@ -1,4 +1,5 @@
 """Reusable Qt controls: native text rendering, scalable icons and glass surfaces."""
+import math
 import time
 from collections import deque
 from PySide6.QtCore import QTimer, Qt, QSize, QRect, QRectF, QPoint, QPointF, QEvent, QVariantAnimation, QEasingCurve, QBuffer, QByteArray, QIODevice
@@ -88,6 +89,158 @@ class SettingsComboBox(ChoiceComboBox):
         super().__init__(parent);self.setProperty('choiceAlignRight',True)
 
 
+def paint_cube(painter, center, ink, progress):
+    """Project a rigid cube with a changing camera elevation and lit faces."""
+    pulse = math.sin(math.pi * progress)
+    yaw = math.radians(45 + 68 * progress)
+    pitch = math.radians(26 + 7 * pulse)
+    c, d = math.cos(yaw), math.sin(yaw)
+    u, v = math.cos(pitch), math.sin(pitch)
+    painter.save()
+    painter.translate(center)
+    painter.translate(0, -.55*pulse)
+    radius = 5.65 + .32*pulse
+    ring = [(x*c-z*d, x*d+z*c) for x,z in ((-1,-1),(1,-1),(1,1),(-1,1))]
+    def project(x, z, y):
+        scale = radius / (1 - (z*u-y*v)*.055)
+        return QPointF(x*scale, (z*v+y*u)*scale)
+
+    top, base = [[project(x,z,y) for x,z in ring] for y in (-1,1)]
+    painter.setPen(QPen(ink, 1.32, Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    def face(points, light):
+        path = QPainterPath(points[0])
+        for point in points[1:]:
+            path.lineTo(point)
+        path.closeSubpath()
+        fill = QColor(ink)
+        fill.setAlphaF(ink.alphaF()*light)
+        painter.fillPath(path, fill)
+        painter.drawPath(path)
+
+    for i, (x,z) in enumerate(ring):
+        nx, nz = (x+ring[i-1][0])/2, (z+ring[i-1][1])/2
+        if nz*u <= .055:
+            continue
+        face([top[i-1],top[i],base[i],base[i-1]], .06+.28*max(0.,-.8*nx+.5*nz))
+    face(top, .22+.3*pulse)
+    painter.restore()
+
+
+_ARTICULATED = {'grid', 'settings', 'download', 'world', 'history', 'folder', 'image', 'account'}
+
+
+def paint_navigation_detail(painter, glyph, ink, t):
+    """Local 20-unit geometry. Each part follows the same reversible timeline."""
+    painter.save()
+    painter.setPen(QPen(ink, 1.45, Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    def line(x, y, u, v):
+        painter.drawLine(QPointF(x, y), QPointF(u, v))
+
+    def wash(alpha):
+        color = QColor(ink)
+        color.setAlphaF(ink.alphaF() * alpha)
+        painter.setBrush(color)
+
+    pulse = math.sin(t*math.pi)
+    if glyph in ('image', 'folder'):
+        painter.translate(0, -1.5*pulse)
+        painter.shear(-.1*pulse, .06*pulse)
+    if glyph == 'settings':
+        for i, y in enumerate((-6, 0, 6)):
+            phase = min(1., max(0., 1.2*t-.1*i))
+            x = (-1 if i == 1 else 1) * (9*phase - 4.5)
+            y += (i-1)*math.sin(math.pi*phase)
+            line(-8, y, x-2, y)
+            line(x+2, y, 8, y)
+            wash(.48*t+.45*math.sin(phase*math.pi))
+            painter.drawEllipse(QPointF(x, y), 2, 2)
+    elif glyph == 'grid':
+        for i, (x, y) in enumerate(((-1,-1), (1,-1), (-1,1), (1,1))):
+            phase = min(1., max(0., t*1.24 - i*.08))
+            flip = math.sin(math.pi*phase)
+            gap = 4.6 + .55*phase + .65*flip
+            painter.save()
+            painter.translate(x*gap, y*gap)
+            painter.shear(0, .22*x*flip)
+            painter.scale(1-.57*flip,1+.06*flip)
+            wash(.06 + .36*phase)
+            painter.drawRoundedRect(QRectF(-3.1, -3.1, 6.2, 6.2), 1+phase, 1+phase)
+            painter.restore()
+    elif glyph == 'download':
+        tip = 1 + 3.5*t
+        line(0, tip-10+t, 0, tip)
+        for side in (-1, 1):
+            line(0, tip, side*4, tip-4)
+        tray = QPainterPath(QPointF(-8, 4-t))
+        tray.lineTo(-8, 6)
+        tray.quadTo(-8, 8, -6, 8)
+        tray.lineTo(6, 8)
+        tray.quadTo(8, 8, 8, 6)
+        tray.lineTo(8, 4-t)
+        painter.drawPath(tray)
+    elif glyph == 'world':
+        painter.rotate(-24*t)
+        painter.drawEllipse(QPointF(), 8.4, 8.4)
+        line(-8, 0, 8, 0)
+        for longitude in (-135, -45, 45, 135):
+            angle = math.radians(longitude + 65*t)
+            if math.cos(angle) <= 0:
+                continue
+            meridian = QPainterPath(QPointF(0,-8.4))
+            bend = 10.6*math.sin(angle)
+            meridian.cubicTo(bend,-4.8, bend,4.8, 0,8.4)
+            painter.drawPath(meridian)
+    elif glyph == 'history':
+        painter.drawArc(QRectF(-8,-8,16,16), 180*16, 300*16)
+        line(-8,0,-9.5,-3.5)
+        line(-8,0,-4.5,-1.5)
+        angle = t * math.pi * .65
+        line(0,0,5*math.sin(angle),-5*math.cos(angle))
+        line(0,0,-3+t,2+1.5*t)
+    elif glyph == 'folder':
+        back = QPainterPath(QPointF(-8,6))
+        for x,y in ((-8,-7),(-2,-7),(0,-5),(7,-5),(7,6)):
+            back.lineTo(x,y)
+        painter.drawPath(back)
+        if t > .01:
+            sheet = QPainterPath(QPointF(-5,-3))
+            sheet.lineTo(-5+t,-3-6*t)
+            sheet.lineTo(4+t,-3-5*t)
+            sheet.lineTo(4,-3)
+            wash(.3*t)
+            painter.drawPath(sheet)
+        wash(.08+.25*t)
+        front = QPainterPath(QPointF(-8,6))
+        front.lineTo(-8+3*t,-2+2*t)
+        front.lineTo(7+3*t,-2+2*t)
+        front.lineTo(7,6)
+        front.closeSubpath()
+        painter.drawPath(front)
+    elif glyph == 'image':
+        if t > .01:
+            line(-5,7+3*t,8+3*t,7+3*t)
+            line(8+3*t,7+3*t,8+3*t,-4)
+        painter.drawRoundedRect(QRectF(-8,-7,16,14), 2, 2)
+        wash(.5*t)
+        painter.drawEllipse(QPointF(4,-2-2*t), 1.3, 1.3)
+        line(-8,4,-3,-1-2*t)
+        line(-3,-1-2*t,2,4)
+        line(1,3,5,0)
+        line(5,0,8,3)
+    elif glyph == 'account':
+        painter.scale(1-.06*pulse,1-.06*pulse)
+        wash(.26*t)
+        painter.drawEllipse(QPointF(0,-4-t), 3.4, 3.4)
+        shoulders = QPainterPath(QPointF(-7,8))
+        shoulders.cubicTo(-7,-.5-2*t,7,-.5-2*t,7,8)
+        painter.drawPath(shoulders)
+    painter.restore()
+
+
 class NavigationItem(QAbstractButton):
     """One geometry for icon, title and optional subtitle across the sidebar."""
     def __init__(self,title,glyph,callback,subtitle='',parent=None):
@@ -102,8 +255,29 @@ class NavigationItem(QAbstractButton):
         self.press_animation=QVariantAnimation(self)
         self.press_animation.setDuration(120);self.press_animation.setEasingCurve(smooth_curve())
         self.press_animation.valueChanged.connect(self._press_changed)
+        self.selection_amount = 0.
+        self.selection_motion = QVariantAnimation(self)
+        self.selection_motion.setEasingCurve(smooth_curve())
+        self.selection_motion.valueChanged.connect(self._selection_changed)
+        self.toggled.connect(self._select_detail)
         self.pressed.connect(lambda:self._animate_press(1.0))
         self.released.connect(lambda:self._animate_press(0.0))
+
+    def _selection_changed(self, value):
+        self.selection_amount = float(value)
+        self.update()
+
+    def _select_detail(self, checked):
+        start = self.selection_amount
+        animation = self.selection_motion
+        animation.stop()
+        if not self.isVisible() or not motion_enabled(self):
+            self._selection_changed(float(checked))
+            return
+        animation.setDuration(max(1, min(150, int(preference(config_for(self), 'animation_duration', 200)))))
+        animation.setStartValue(start)
+        animation.setEndValue(float(checked))
+        animation.start()
 
     def _hover_changed(self,value):self.hover_amount=float(value);self.update()
     def _press_changed(self,value):self.press_amount=float(value);self.update()
@@ -120,15 +294,37 @@ class NavigationItem(QAbstractButton):
 
     def settle_motion(self):
         self.hover_animation.stop();self.press_animation.stop()
+        self.selection_motion.stop()
+        self._selection_changed(float(self.isChecked()))
         self._hover_changed(float(self.underMouse()));self._press_changed(float(self.isDown()))
 
-    def enterEvent(self,event):
-        if not motion_enabled(self):self.settle_motion();return super().enterEvent(event)
-        self.hover_animation.stop();self.hover_animation.setDuration(max(1,round(int(preference(config_for(self),'animation_duration',200))*.75)));self.hover_animation.setStartValue(self.hover_amount);self.hover_animation.setEndValue(1.0);self.hover_animation.start();super().enterEvent(event)
+    def _animate_hover(self, target):
+        animation = self.hover_animation
+        animation.stop()
+        if not motion_enabled(self):
+            self._hover_changed(target)
+            return
+        duration = int(preference(config_for(self), 'animation_duration', 200))
+        # Reversals start at the painted pose, without queuing a full exit.
+        start = self.hover_amount
+        distance = abs(target - start)
+        span = min(180, duration*.8) if target else min(125, duration*.55)
+        if span*distance < 12:
+            self._hover_changed(target)
+            return
+        animation.setDuration(round(span*distance))
+        animation.setEasingCurve(QEasingCurve.Type.OutQuad)
+        animation.setStartValue(start)
+        animation.setEndValue(target)
+        animation.start()
 
-    def leaveEvent(self,event):
-        if not motion_enabled(self):self.hover_animation.stop();self._hover_changed(0.0);return super().leaveEvent(event)
-        self.hover_animation.stop();self.hover_animation.setDuration(max(1,round(int(preference(config_for(self),'animation_duration',200))*.75)));self.hover_animation.setStartValue(self.hover_amount);self.hover_animation.setEndValue(0.0);self.hover_animation.start();super().leaveEvent(event)
+    def enterEvent(self, event):
+        self._animate_hover(1.0)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._animate_hover(0.0)
+        super().leaveEvent(event)
 
     def setSubtitle(self,text):
         subtitle=str(text or '')
@@ -155,7 +351,37 @@ class NavigationItem(QAbstractButton):
         role='disabled' if not self.isEnabled() else 'selected_text' if self.isChecked() else 'text' if self.hover_amount>.5 else 'icon'
         icon_role='disabled' if not self.isEnabled() else 'selected_text' if self.isChecked() else 'icon'
         color=paint_color(self,role,text=True)
-        icon(self.glyph,paint_color(self,icon_role)).paint(painter,24,(self.height()-18)//2,18,18)
+        ink = paint_color(self, icon_role)
+        progress = 0.
+        if motion_enabled(self):
+            progress = max(0., self.hover_amount + self.selection_amount*(1-self.hover_amount) - .06*self.press_amount)
+        pulse = math.sin(math.pi*progress)
+        center = QPointF(33, self.height()/2)
+        if self.glyph in ('cube', 'package'):
+            paint_cube(painter, QPointF(33, self.height()/2), ink, progress)
+        elif self.glyph in _ARTICULATED:
+            painter.save()
+            painter.translate(33, self.height()/2)
+            paint_navigation_detail(painter, self.glyph, ink, progress)
+            painter.restore()
+        else:
+            signature = (self.glyph, ink.rgba())
+            if getattr(self, '_icon_signature', None) != signature:
+                self._nav_icon = icon(self.glyph, ink)
+                self._icon_signature = signature
+            painter.save()
+            painter.translate(center)
+            if self.glyph == 'tools':
+                # Keep the optical center fixed and settle back onto the diagonal.
+                painter.rotate(-7*pulse)
+            else:
+                painter.shear(-.11*pulse,.04*pulse)
+                painter.scale(1+.07*progress,1+.07*progress)
+            painter.translate(-center)
+            if self.glyph == 'play':
+                painter.translate(3*progress, 0)
+            self._nav_icon.paint(painter, 24, (self.height()-18)//2, 18, 18)
+            painter.restore()
         bold=appearance_values(config)['bold_text']
         font=self.font();font.setPixelSize(text_size(self,14));font.setWeight(QFont.Weight.DemiBold if (self.isChecked() or bold) else QFont.Weight.Normal);painter.setFont(font);painter.setPen(QColor(color))
         metrics=QFontMetrics(font);width=max(0,self.width()-self.text_left()-16)
@@ -292,6 +518,30 @@ class FeedbackLabel(QLabel):
 
     def setText(self,text):
         super().setText(text);self.setVisible(bool(text))
+
+
+class PromptDialog(QDialog):
+    """Compact prompts share a single title bar and a continuous rounded panel."""
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.setProperty('compactPrompt', True)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
+
+    def showEvent(self, event):
+        width = self.width()
+        height = self.layout().totalHeightForWidth(width)
+        self.resize(width, height if height > 0 else self.sizeHint().height())
+        super().showEvent(event)
+        from .chrome import center_dialog
+        center_dialog(self)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(paint_color(self, 'border'), 1))
+        painter.setBrush(paint_color(self, 'surface'))
+        radius = corner(self, 16)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
 
 
 class ErrorDialog(QDialog):

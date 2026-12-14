@@ -11,6 +11,8 @@ EN = {
  '此版本未提供可下载文件':'No downloadable file for this version',
  '立即生效':'Applies immediately',
  '社团服务':'THUnion Services',
+ '确认并进入':'Continue',
+ '本服务面向清华联盟工坊活动，我们是一个非官方非营利组织，确认要继续吗？':'These services support THUnion activities. THUnion is an unofficial, nonprofit organization. Continue?',
  '依赖元数据格式无效':'Invalid dependency metadata','尚未确认前置 ':'Unverified dependency: ',
  '无法完整识别模组元数据：':'Unable to fully identify mod metadata: ',
  '无法完整读取加载器内嵌组件':'Unable to fully read embedded loader components',

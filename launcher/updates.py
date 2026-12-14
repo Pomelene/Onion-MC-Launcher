@@ -168,8 +168,16 @@ $failed=@@FAILED@@
 $status=@@STATUS@@
 $ready=@@READY@@
 $replaced=$false
+$reuse=$false
+function Get-UpdateDigest($path) {
+    $stream=[System.IO.File]::OpenRead($path)
+    $algorithm=[System.Security.Cryptography.SHA256]::Create()
+    try { return [System.BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') }
+    finally { $algorithm.Dispose(); $stream.Dispose() }
+}
 $parentExited=$false
 function Start-Launcher {
+    param([switch]$Updating)
     $info=[System.Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$target
     $info.WorkingDirectory=@@WORKDIR@@
@@ -177,6 +185,9 @@ function Start-Launcher {
     # A restarted onefile app must unpack a fresh Python runtime. The old
     # bootloader removes its temporary runtime when the original app exits.
     $info.EnvironmentVariables['PYINSTALLER_RESET_ENVIRONMENT']='1'
+    if ($Updating) {
+        $info.EnvironmentVariables['ONION_UPDATE_PENDING'] = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($status))
+    }
     $info.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Normal
     return [System.Diagnostics.Process]::Start($info)
 }
@@ -186,29 +197,60 @@ try {
     try { $parentProcess=[System.Diagnostics.Process]::GetProcessById(@@PARENT_PID@@) } catch {}
     if ($null -ne $parentProcess -and -not $parentProcess.WaitForExit(120000)) { throw 'Launcher did not exit' }
     $parentExited=$true
-    if ($destination -ne $target -and [System.IO.File]::Exists($destination)) { throw 'Updated launcher filename already exists' }
-    $stream=[System.IO.File]::OpenRead($staged)
-    $algorithm=[System.Security.Cryptography.SHA256]::Create()
-    try { $digest=[System.BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') }
-    finally { $algorithm.Dispose(); $stream.Dispose() }
-    if ([System.IO.FileInfo]::new($staged).Length -ne @@EXPECTED_SIZE@@ -or $digest -ne @@EXPECTED_HASH@@) { throw 'Update integrity check failed' }
-    for ($attempt=0; $attempt -lt 40; $attempt++) {
-        try { [System.IO.File]::Replace($staged,$target,$backup); $replaced=$true; break }
-        catch { if ($attempt -eq 39) { throw }; [System.Threading.Thread]::Sleep(250) }
+    if ([System.IO.FileInfo]::new($staged).Length -ne @@EXPECTED_SIZE@@ -or (Get-UpdateDigest $staged) -ne @@EXPECTED_HASH@@) {
+        throw 'Update integrity check failed'
     }
     if ($destination -ne $target) {
-        [System.IO.File]::Move($target,$destination)
+        $stem=$destination.Substring(0, $destination.Length - 4)
+        $index=2
+        while ([System.IO.File]::Exists($destination) -or [System.IO.Directory]::Exists($destination)) {
+            try {
+                $candidate=[System.IO.FileInfo]::new($destination)
+                if (-not ($candidate.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and
+                    $candidate.Length -eq @@EXPECTED_SIZE@@ -and (Get-UpdateDigest $destination) -eq @@EXPECTED_HASH@@) {
+                    $reuse=$true
+                    break
+                }
+            } catch { # An unreadable file also reserves its name.
+            }
+            $destination="$stem ($index).exe"
+            $index++
+        }
+    }
+    for ($attempt=0; $attempt -lt 120; $attempt++) {
+        try {
+            if ($reuse) { [System.IO.File]::Move($target,$backup) }
+            else { [System.IO.File]::Replace($staged,$target,$backup) }
+            $replaced=$true
+            break
+        }
+        catch { if ($attempt -eq 119) { throw }; [System.Threading.Thread]::Sleep(250) }
+    }
+    if ($destination -ne $target) {
+        if (-not $reuse) { [System.IO.File]::Move($target,$destination) }
         $target=$destination
     }
-    $child=Start-Launcher
-    if ($child.WaitForExit(3000) -and $child.ExitCode -ne 0) { throw 'Updated launcher failed to start' }
+    $child=Start-Launcher -Updating
+    $started = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($status),'started')
+    # Legacy releases do not signal readiness. Observe their cold start too.
+    for ($poll=0; $poll -lt 120; $poll++) {
+        if ([System.IO.File]::Exists($started)) { break }
+        if ($child.WaitForExit(250)) {
+            if ($child.ExitCode -ne 0) { throw 'Updated launcher failed to start' }
+            break
+        }
+    }
     [System.IO.File]::WriteAllText($status,'{"result":"success"}')
 } catch {
     [System.IO.File]::WriteAllText([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($status),'error.txt'),$_.Exception.ToString())
     if ($replaced -and [System.IO.File]::Exists($backup)) {
         try {
-            [System.IO.File]::Replace($backup,$target,$failed)
-            if ($target -ne $original) { [System.IO.File]::Move($target,$original); $target=$original }
+            if ($reuse) { [System.IO.File]::Move($backup,$original) }
+            else {
+                [System.IO.File]::Replace($backup,$target,$failed)
+                if ($target -ne $original) { [System.IO.File]::Move($target,$original) }
+            }
+            $target=$original
         }
         catch { [System.IO.File]::WriteAllText([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($status),'rollback-error.txt'),$_.Exception.ToString()) }
     }
@@ -225,6 +267,22 @@ try {
     return re.sub(r'@@([A-Z_]+)@@',lambda match:fields[match[1]],template)
 
 
+def acknowledge_startup():
+    """Notify only the local helper that started this copy of Onion."""
+    name = os.environ.pop("ONION_UPDATE_PENDING", "")
+    if not can_install() or not re.fullmatch(r"pending-[a-zA-Z0-9_-]+", name):
+        return
+    try:
+        parent = Path(sys.executable).resolve().parent
+        folder = parent / ".onion" / "updates" / name
+        if folder.resolve() != folder or not (folder / "ready.json").is_file():
+            return
+        (folder / "started").touch(exist_ok=False)
+    except OSError:
+        # The helper also monitors process exit for older releases.
+        return
+
+
 def finish_previous_updates(executable):
     """Acknowledge one prior failure; discard successful replacement backups."""
     parent=Path(executable).resolve().parent;root=parent/'.onion/updates';failed=False
@@ -237,7 +295,7 @@ def finish_previous_updates(executable):
             state=json.loads(result.read_text(encoding='utf-8'))
             if state.get('result')=='failed':failed=True;result.unlink()
             elif state.get('result')=='success':
-                for name in ('previous.exe','update.exe','ready.json','result.json'):(folder/name).unlink(missing_ok=True)
+                for name in ('previous.exe','update.exe','ready.json','started','result.json'):(folder/name).unlink(missing_ok=True)
                 try:folder.rmdir()
                 except OSError:pass
         except (OSError,ValueError,AttributeError):continue
@@ -256,7 +314,7 @@ def launch_replacement(executable,staged,release):
         cwd=Path(executable).resolve().parent,creationflags=subprocess.CREATE_NO_WINDOW|subprocess.CREATE_NEW_PROCESS_GROUP,
         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     # Never close the launcher if Windows blocked or failed to start its helper.
-    deadline=time.monotonic()+3
+    deadline=time.monotonic()+10
     while time.monotonic()<deadline:
         if ready.is_file():return process
         if process.poll() is not None:break

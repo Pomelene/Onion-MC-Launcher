@@ -139,7 +139,7 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         self.sidebar_scheme=scheme
         clear(self.sidebar_body);nav=self.sidebar_body;self.nav={};self.account_button=None
         def heading(text):
-            item=label(text,'eyebrow');item.setContentsMargins(20,14 if nav.count() else 6,16,4);nav.addWidget(item);item.show()
+            item=label(text,'eyebrow');item.setContentsMargins(24,10 if nav.count() else 6,16,2);nav.addWidget(item);item.show()
         def entry(name,title,glyph,callback,subtitle=''):
             item=NavigationItem(title,glyph,callback,subtitle);nav.addWidget(item);item.show();self.nav[name]=item;return item
         if key=='versions':
@@ -162,7 +162,7 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
         elif key=='settings' and self.settings_editor:
             for title,index in self.settings_editor.tab_names.items():
                 item=entry(title,title,'java' if title==tr('Java 管理') else 'settings',lambda i=index:self.open_settings_tab(i));item.setChecked(index==self.settings_editor.stack.currentIndex())
-            nav.addStretch();entry('about',tr('关于'),'package',lambda:self.navigate('about'))
+            nav.addStretch();entry('about',tr('关于'),'info',lambda:self.navigate('about'))
         elif key=='download':
             heading(tr('新游戏'));entry('install',tr('安装游戏'),'grid',self.install_dialog)
             item=entry('modpack',tr('整合包'),'package',lambda:self.choose_download_kind('modpack'));item.setChecked(getattr(self,'download_kind','mod')=='modpack')
@@ -175,9 +175,9 @@ class MainWindow(ChromeMainWindow,Actions,Pages,LibraryActions):
             heading(tr('账户'));account=self.accounts.current()
             self.account_button=entry('account',account.username if account else tr('添加账户'),'account',self.open_accounts)
             self.account_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu);self.account_button.customContextMenuRequested.connect(self.show_account_menu)
-            heading(tr('游戏'));entry('instance',tr('实例管理'),'settings',lambda:self.navigate('instance'),self.instances.display_name(self.selected_version) if self.selected_version else tr('尚未选择游戏实例'))
+            heading(tr('游戏'));entry('instance',tr('实例管理'),'cube',lambda:self.navigate('instance'),self.instances.display_name(self.selected_version) if self.selected_version else tr('尚未选择游戏实例'))
             entry('versions',tr('实例列表'),'grid',lambda:self.navigate('versions'));entry('download',tr('下载'),'download',lambda:self.navigate('download'))
-            heading(tr('通用'));entry('tools',tr('工具坊'),'tools',lambda:self.navigate('tools'));entry('settings',tr('设置'),'settings',lambda:self.navigate('settings'));entry('about',tr('关于'),'package',lambda:self.navigate('about'));nav.addStretch()
+            heading(tr('通用'));entry('tools',tr('工具坊'),'tools',lambda:self.navigate('tools'));entry('settings',tr('设置'),'settings',lambda:self.navigate('settings'));entry('about',tr('关于'),'info',lambda:self.navigate('about'));nav.addStretch()
             for name,item in self.nav.items():item.setChecked(name==key)
         self.update_selection()
         self.sync_navigation_motion(False)
@@ -566,5 +566,7 @@ def main():
     except (StorageError,SecretStorageError,OSError) as error:
         QMessageBox.critical(None,tr('启动器数据无法加载'),str(error));return 1
     window.show()
+    from ..updates import acknowledge_startup
+    QTimer.singleShot(0, acknowledge_startup)
     QTimer.singleShot(1500,window.updater.startup)
     return application.exec()

@@ -15,7 +15,7 @@ class InstanceOverview(QDialog):
         self.finished.connect(lambda _:setattr(self,'active',False));body=column(self,24,12)
         filters=row();self.query=QLineEdit();self.query.setPlaceholderText(tr('搜索实例、目录或标签'));self.query.setClearButtonEnabled(True);filters.addWidget(self.query,1)
         self.only_favorites=QCheckBox(tr('仅收藏'));filters.addWidget(self.only_favorites);self.tags_filter=ChoiceComboBox();self.tags_filter.addItem(tr('全部标签'),'');self.tags_filter.currentIndexChanged.connect(self.render);filters.addWidget(self.tags_filter);self.reload_button=icon_button(tr('刷新'),self.fetch,'refresh');filters.addWidget(self.reload_button);body.addLayout(filters)
-        self.tree=QTreeWidget();self.tree.entities(1);body.addWidget(self.tree,1)
+        self.tree=QTreeWidget();self.tree.instance_rows(1);body.addWidget(self.tree,1)
         self.status=label(tr('正在扫描…'),'muted',True);body.addWidget(self.status)
         actions=row();self.more=menu_button(lambda:[(tr('编辑标签'),self.tags),(tr('管理实例'),lambda:self.use('instance'))]);actions.addWidget(self.more);actions.addStretch()
         self.use_button=button(tr('使用'),lambda:self.use('home'),'primary');actions.addWidget(self.use_button);body.addLayout(actions)
@@ -48,7 +48,7 @@ class InstanceOverview(QDialog):
             if self.tags_filter.currentData() and self.tags_filter.currentData() not in item['tags']:continue
             if query not in ' '.join([item['name'],item['id'],item['library'],item['root'],*item['tags']]).casefold():continue
             node=QTreeWidgetItem([item['name'],'']);node.setData(0,DETAIL_ROLE,' · '.join(v for v in (item['game'],item['loader'],item['library'],', '.join(item['tags'])) if v));node.setData(0,Qt.ItemDataRole.UserRole,item['key']);self.tree.addTopLevelItem(node)
-            self.tree.setItemWidget(node,1,favorite_button(item['favorite'],lambda checked,entry=item:self.set_favorite(entry,checked)));node.setToolTip(0,item['root']+'\n'+item['id'])
+            self.tree.set_instance_action(node,1,favorite_button(item['favorite'],lambda checked,entry=item:self.set_favorite(entry,checked)));node.setToolTip(0,item['root']+'\n'+item['id'])
             if item['key']==key:self.tree.setCurrentItem(node)
         if not self.tree.currentItem() and self.tree.topLevelItemCount():self.tree.setCurrentItem(self.tree.topLevelItem(0))
         self.selection()

@@ -14,6 +14,7 @@ import gzip
 import http.client
 import json
 import io
+import re
 import threading
 import time
 import urllib.error
@@ -75,6 +76,29 @@ class DownloadJob:
 
     def __str__(self) -> str:
         return self.name or self.path.name
+
+
+class _InvalidRange(DownloadError):
+    """The server cannot resume from the saved offset."""
+
+
+def _response_size(response, offset, expected_size):
+    length = response.headers.get("Content-Length")
+    if length is not None and not re.fullmatch(r"[0-9]{1,19}", str(length)):
+        raise DownloadError("服务器返回的文件大小无效")
+    total = int(length) if length is not None else None
+    if getattr(response, "status", 200) != 206:
+        return total
+    match = re.fullmatch(
+        r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})",
+        response.headers.get("Content-Range", ""), re.IGNORECASE,
+    )
+    if match and offset:
+        start, end, size = map(int, match.groups())
+        if (start == offset and start <= end and end + 1 == size
+                and expected_size in (None, size) and total in (None, size - start)):
+            return size
+    raise _InvalidRange("服务器返回的续传范围无效")
 
 
 class Downloader:
@@ -245,8 +269,9 @@ class Downloader:
         """
         path = job.path
         validate_url(job.url)
-        if job.cancel_event is None:
-            job.cancel_event = self._cancel_event()
+        job.error = ""
+        if job.cancel_event is None and self._cancel_event() is not None:
+            job = replace(job, cancel_event=self._cancel_event())
         self._check_cancel(job)
         if self.write_guard:
             self.write_guard(path)
@@ -301,16 +326,11 @@ class Downloader:
                 with opener.open(req, timeout=timeout) as resp:
                     status = getattr(resp, "status", 200)
                     resume = (status == 206 and offset > 0)
-                    total = int(resp.headers.get("Content-Length") or 0)
+                    total = _response_size(resp, offset, job.size)
                     done = offset if resume else 0
-                    if status==206:
-                        import re
-                        match=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)',resp.headers.get('Content-Range',''))
-                        if not resume or not match or int(match[1])!=offset or int(match[2])<offset or int(match[2])+1!=int(match[3]) or (job.size is not None and int(match[3])!=job.size) or (total and total!=int(match[2])-offset+1):
-                            tmp.unlink(missing_ok=True)
-                            raise DownloadError('服务器返回的续传范围无效')
-                        total=int(match[3])
-                    if total>(job.size if job.size is not None else job.max_size):raise DownloadError('下载内容超过声明大小或安全上限')
+                    limit = job.size if job.size is not None else job.max_size
+                    if total is not None and total > limit:
+                        raise DownloadError("下载内容超过声明大小或安全上限")
                     digests={name:hashlib.new(name) for name in job.checksums()}
                     if resume and digests:
                         with tmp.open('rb') as existing:
@@ -324,7 +344,7 @@ class Downloader:
                             chunk = reader(256*1024)
                             if not chunk:
                                 break
-                            if done+len(chunk)>(job.size if job.size is not None else job.max_size):
+                            if done + len(chunk) > limit or (total is not None and done + len(chunk) > total):
                                 raise DownloadError('下载内容超过声明大小或安全上限')
                             f.write(chunk)
                             for digest in digests.values():digest.update(chunk)
@@ -333,7 +353,7 @@ class Downloader:
                             if progress and total:
                                 progress(done, total)
                             self._throttle(len(chunk), job.cancel_event)
-                if total and done!=total:raise DownloadError('下载连接提前结束')
+                if total is not None and done != total:raise DownloadError('下载连接提前结束')
                 if any(digest.hexdigest()!=getattr(job,name).lower() for name,digest in digests.items()):
                     tmp.unlink(missing_ok=True)
                     raise DownloadError('文件摘要校验失败')
@@ -350,14 +370,17 @@ class Downloader:
                 raise
             except Exception as e:  # noqa: BLE001
                 last = e
-                if isinstance(e,urllib.error.HTTPError):
+                if isinstance(e, urllib.error.HTTPError):
                     e.close()
-                    if e.code==416 and offset and not range_reset:
-                        tmp.unlink(missing_ok=True)
-                        range_reset = True
-                        attempt -= 1
-                        continue
-                    if not self._retryable(e):break
+                if isinstance(e, _InvalidRange) or getattr(e, "code", None) == 416:
+                    if not offset or range_reset:
+                        break
+                    tmp.unlink(missing_ok=True)
+                    range_reset = True
+                    attempt -= 1
+                    continue
+                if isinstance(e, urllib.error.HTTPError) and not self._retryable(e):
+                    break
                 if fallback and self._retryable(e):direct = True
                 if attempt<attempts:self._retry_wait(job.cancel_event, .5*attempt)
         if remaining:
@@ -399,8 +422,6 @@ class Downloader:
 
         def worker(job) -> None:
             nonlocal done
-            if cancel_event is not None and job.cancel_event is None:
-                job.cancel_event = cancel_event
             success=False
             try:
                 with self.cancellable(cancel_event,on_bytes):

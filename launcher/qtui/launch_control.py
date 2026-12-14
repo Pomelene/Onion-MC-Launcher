@@ -1,9 +1,9 @@
 """Homepage split launch action with a continuous silhouette and stable layout."""
 from .i18n import tr
-from PySide6.QtCore import Qt,QRectF
+from PySide6.QtCore import Qt,QRectF,QPointF
 from PySide6.QtGui import QColor,QFont,QFontMetrics,QPainter,QPainterPath,QPen,QLinearGradient
 from PySide6.QtWidgets import QWidget,QHBoxLayout
-from .motion import MotionButton
+from .motion import MotionButton, motion_enabled
 from .theme import config_for,appearance_values,surface_opacity,effective_accent,palette_for,corner,text_size,row_height,preference
 
 
@@ -59,13 +59,23 @@ class LaunchSegment(MotionButton):
             signature=(glyph,ink.rgba())
             if getattr(self,'_launch_icon_signature',None)!=signature:
                 self._launch_icon_signature=signature;self._launch_icon=icon(glyph,ink)
+            painter.save()
+            if glyph == 'rocket' and motion_enabled(self):
+                t = self.hover_amount
+                lift = 3*t - 2*self.press_amount
+                if t > .01:
+                    painter.setPen(QPen(ink,1.4,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+                    tail = QPointF(24+lift,self.height()/2+7-lift)
+                    painter.drawLine(tail, tail+QPointF(-5*t,5*t))
+                painter.translate(lift, -lift)
             self._launch_icon.paint(painter,20,(self.height()-22)//2,22,22)
+            painter.restore()
             x=54;width=self.width()-x-18
             font=QFont(self.font());font.setPixelSize(text_size(self,16));font.setWeight(QFont.Weight.DemiBold)
             title_h=QFontMetrics(font).height()+2
             sub_font=QFont(self.font());sub_font.setPixelSize(text_size(self,12));sub_font.setWeight(QFont.Weight.DemiBold if appearance_values(config)['bold_text'] else QFont.Weight.Normal)
             sub_h=QFontMetrics(sub_font).height()+2
-            top=(self.height()-title_h-sub_h-2)/2
+            top = (self.height() - title_h - (sub_h + 2 if subtitle else 0)) / 2
             painter.setFont(font);painter.setPen(ink)
             painter.drawText(QRectF(x,top,width,title_h),Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignVCenter,
                              QFontMetrics(font).elidedText(title,Qt.TextElideMode.ElideRight,width))

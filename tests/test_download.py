@@ -201,3 +201,36 @@ def test_existing_valid_skips():
         target.write_bytes(data)
         job = DownloadJob("http://127.0.0.1:1/nope", target, sha1=hashlib.sha1(data).hexdigest())
         assert dl.download_one(job) is True  # 不联网直接通过
+
+def test_reusing_cancelled_batch_job_does_not_keep_old_event():
+    with temp_workspace() as root:
+        path = root / 'cached.jar'
+        path.write_bytes(b'data')
+        job = DownloadJob('https://example.org/a', path, size=4)
+        downloader = Downloader()
+        cancel = threading.Event()
+        cancel.set()
+        assert downloader.download_many([job], cancel_event=cancel) == ([], [job])
+        assert downloader.download_many([job]) == ([job], [])
+        assert job.cancel_event is None
+
+
+def test_wrong_range_retries_cleanly_without_mixing_files():
+    import io
+    from unittest.mock import Mock, patch
+
+    with temp_workspace() as root:
+        path = root / 'mod.jar'
+        (root / 'mod.jar.part').write_bytes(b'bad')
+        partial = io.BytesIO(b'zz')
+        partial.status = 206
+        partial.headers = {'Content-Range': 'bytes 2-3/4', 'Content-Length': '2'}
+        full = io.BytesIO(b'good')
+        full.headers = {'Content-Length': '4'}
+        opener = Mock()
+        opener.open.side_effect = [partial, full]
+        downloader = Downloader(retries=1, use_system_proxy=False)
+        with patch.object(downloader, '_opener', return_value=opener):
+            downloader.download_one(DownloadJob('https://example.org/a', path, size=4))
+        assert opener.open.call_args.args[0].get_header('Range') is None
+        assert path.read_bytes() == b'good'

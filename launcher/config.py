@@ -5,10 +5,10 @@
 所有字段均有默认值，线程安全。
 """
 
-from .storage import is_portable,read_section,write_section
-import json
+from .storage import _write, is_portable, read_section, write_section
 import threading
-import tempfile
+import math
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +19,18 @@ from .secrets import protect,unprotect,SecretStorageError
 _INT_KEYS = {"font_size", "log_font_size", "corner_radius", "background_blur", "animation_duration", "launcher_window_width", "launcher_window_height", "min_memory", "max_memory", "window_width", "window_height", "schematic_page_size",
              "proxy_port", "max_download_threads", "download_speed_limit",
              "sandbox_budget_mb", "text_transparency", "ui_transparency", "background_transparency"}
-_BOOL_KEYS = {"check_launcher_updates", "titlebar_transparent", "launcher_window_maximized", "fullscreen", "demo", "version_isolation",
+_BOOL_KEYS = {"ui_animations", "check_launcher_updates", "titlebar_transparent", "launcher_window_maximized", "fullscreen", "demo", "version_isolation",
               "close_after_launch", "keep_launcher_open",
               "allow_newer_java", "foreign_mode", "auto_memory", "show_launch_logs",
               "custom_home_welcome", "bold_text"}
 _FLOAT_KEYS = {"ui_scale"}
+_INT_LIMITS = {
+    "max_download_threads": (1, 32), "proxy_port": (0, 65535),
+    "font_size": (12, 18), "log_font_size": (9, 28),
+    "corner_radius": (0, 24), "background_blur": (0, 40),
+    "animation_duration": (0, 600), "text_transparency": (0, 70),
+    "ui_transparency": (0, 90), "background_transparency": (0, 100),
+}
 
 
 def _coerce(key: str, value: Any) -> Any:
@@ -42,14 +49,12 @@ def _coerce(key: str, value: Any) -> Any:
     if key in _INT_KEYS:
         try:
             number=int(value)
-            limits={'font_size':(12,18),'log_font_size':(9,28),'corner_radius':(0,24),'background_blur':(0,40),'animation_duration':(0,600)}
-            if key in limits:
-                low,high=limits[key];return max(low,min(high,number))
+            if key in _INT_LIMITS:
+                low, high = _INT_LIMITS[key]
+                return max(low, min(high, number))
             if key=='schematic_page_size':return number if number in (12,24,48,96) else 24
-            if key in ('text_transparency','ui_transparency','background_transparency'):
-                return max(0,min(70 if key=='text_transparency' else 90 if key=='ui_transparency' else 100,number))
             return number
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
     if key in _BOOL_KEYS:
         if isinstance(value, str):
@@ -61,14 +66,17 @@ def _coerce(key: str, value: Any) -> Any:
         return bool(value)
     if key in _FLOAT_KEYS:
         try:
-            return float(value)
-        except (TypeError, ValueError):
+            scale = float(value)
+            return scale if math.isfinite(scale) and scale >= 0 else None
+        except (TypeError, ValueError, OverflowError):
             return None
     if key in _LIST_KEYS:
         if isinstance(value, list):
             return [str(v) for v in value if str(v).strip()]
         if isinstance(value, str):
             return [p for p in (x.strip() for x in value.split(";")) if p]
+        return None
+    if isinstance(DEFAULTS[key], str) and not isinstance(value, str):
         return None
     return value
 
@@ -151,13 +159,24 @@ DEFAULTS: dict[str, Any] = {
 _LIST_KEYS = {"reference_roots"}
 
 
+def _validated_settings(values):
+    result = {}
+    for key, value in values.items():
+        if key not in DEFAULTS or key == "launcher_version":
+            continue
+        normalized = _coerce(key, value)
+        if normalized is not None:
+            result[key] = normalized
+    return result
+
+
 class Config:
     """简单线程安全的 JSON 配置。"""
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.data: dict[str, Any] = dict(DEFAULTS)
-        self._lock = threading.Lock()
+        self.data: dict[str, Any] = deepcopy(DEFAULTS)
+        self._lock = threading.RLock()
         self._locked_secret_settings=None
         self.load()
 
@@ -173,57 +192,47 @@ class Config:
                     loaded['curseforge_api_key']=''
                     try:loaded['curseforge_api_key']=unprotect(envelope).get('curseforge_api_key','')
                     except SecretStorageError:self._locked_secret_settings=envelope
-                for key, value in loaded.items():
-                    if key=='launcher_version':continue  # Product version always comes from this executable.
-                    if key not in DEFAULTS:
-                        continue
-                    coerced = _coerce(key, value)
-                    if coerced is not None:
-                        self.data[key] = coerced
+                self.data.update(_validated_settings(loaded))
                 migrate_secret=envelope is None and bool(self.data.get('curseforge_api_key'))
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
             pass
         # A failed encryption/write must be visible; otherwise migration can
         # appear successful while a legacy plaintext secret remains on disk.
         if migrate_secret:self.save()
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload=dict(self.data);secret=payload.pop('curseforge_api_key','')
-        if secret:payload['protected_settings']=protect({'curseforge_api_key':secret})
-        elif self._locked_secret_settings is not None:payload['protected_settings']=self._locked_secret_settings
-        if is_portable(self.path):
-            write_section(self.path,"settings",payload)
-            return
-        temporary=None
-        try:
-            with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=self.path.parent,
-                                             prefix='.onion-settings-',delete=False) as output:
-                temporary=Path(output.name);json.dump(payload,output,ensure_ascii=False,indent=2)
-            from .storage import _replace
-            _replace(temporary,self.path)
-        finally:
-            if temporary is not None:temporary.unlink(missing_ok=True)
+        with self._lock:
+            payload = dict(self.data)
+            secret = payload.pop("curseforge_api_key", "")
+            if secret:
+                payload["protected_settings"] = protect({"curseforge_api_key": secret})
+            elif self._locked_secret_settings is not None:
+                payload["protected_settings"] = self._locked_secret_settings
+            if is_portable(self.path):
+                write_section(self.path, "settings", payload)
+            else:
+                _write(self.path, payload, hidden=False)
 
     def get(self, key: str, default: Any = None) -> Any:
         with self._lock:
-            return self.data.get(key, default)
+            value = self.data.get(key, default)
+            return deepcopy(value) if isinstance(value, list) else value
 
     def set(self, key: str, value: Any) -> None:
-        if key not in DEFAULTS:
-            return
-        coerced = _coerce(key, value)
-        if coerced is None:
-            return
-        value = coerced
-        with self._lock:
-            self.data[key] = value
-        self.save()
+        self.update({key: value})
 
     def update(self, d: dict[str, Any]) -> None:
+        changes = _validated_settings(d)
+        if not changes:
+            return
         with self._lock:
-            self.data.update(d)
-        self.save()
+            previous = self.data
+            self.data = {**previous, **changes}
+            try:
+                self.save()
+            except Exception:
+                self.data = previous
+                raise
 
     def game_dir(self) -> Path:
         """解析后的游戏目录。"""

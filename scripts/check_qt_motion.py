@@ -17,9 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / '.deps/qt')]
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 
-from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, Qt, QRectF
+from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, Qt, QRectF, QPoint, QPointF
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QTreeWidgetItem
+from launcher.qtui.lists import FlatTreeWidget
 
 from launcher.config import Config
 from launcher.qtui.app import MainWindow
@@ -61,6 +63,30 @@ def report_exception(kind, value, tb):
 
 sys.excepthook = report_exception
 
+def check_list_motion():
+    tree = FlatTreeWidget()
+    tree.addTopLevelItems([QTreeWidgetItem([str(i)]) for i in range(60)])
+    tree.resize(460, 320)
+    tree.show()
+    app.processEvents()
+    def wheel(delta):
+        event = QWheelEvent(QPointF(50, 30), QPointF(50, 30), QPoint(), QPoint(0, delta),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        app.sendEvent(tree.viewport(), event)
+    wheel(-120)
+    motion = tree._scroll
+    motion.setCurrentTime(motion.duration() // 2)
+    first = motion.endValue()
+    assert 0 < tree.verticalScrollBar().value() < first
+    wheel(-120)
+    assert motion.endValue() == 2 * first
+    wheel(120)
+    assert motion.endValue() == 0
+    tree.hide()
+    assert motion.state() == QAbstractAnimation.State.Stopped
+
+check_list_motion()
+
 with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='qt-motion-') as folder:
     root = Path(folder)
     config = Config(root / 'config/settings.json')
@@ -74,6 +100,44 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'tmp', prefix='qt-motion-') as folde
     window.show()
     wait_for(lambda: bool(window.versions) and not window.tasks.jobs)
     settled(window)
+
+    from launcher.qtui.widgets import NavigationItem
+    for glyph in ('cube', 'grid', 'settings', 'world', 'account', 'history',
+                  'tools', 'download', 'image', 'folder'):
+        item = NavigationItem('Motion', glyph, lambda: None, parent=window)
+        frames = []
+        for amount in (0, .5, 1, 0):
+            item._selection_changed(amount)
+            frames.append(item.grab().toImage().copy(20, item.height()//2 - 13, 26, 26))
+        assert frames[0] != frames[1] != frames[2], glyph
+        assert frames[0] == frames[-1], glyph
+        item._animate_hover(1.)
+        hover = item.hover_animation
+        assert 0 < hover.duration() <= 180
+        for ms in (16, 45, 90):
+            hover.setCurrentTime(ms)
+            pose = item.hover_amount
+            assert 0 < pose < 1
+            item._animate_hover(0.)
+            assert item.hover_amount == pose and hover.duration() <= 125
+            hover.setCurrentTime(hover.duration()//2)
+            pose = item.hover_amount
+            item._animate_hover(1.)
+            assert item.hover_amount == pose
+        hover.setCurrentTime(hover.duration())
+        assert item.hover_amount == 1.
+        item._animate_hover(0.)
+        hover.setCurrentTime(hover.duration())
+        assert item.hover_amount == 0.
+        item.deleteLater()
+
+    cube = window.nav['instance']
+    frames = []
+    for amount in (0, .5, 1):
+        cube._hover_changed(amount)
+        frames.append(cube.grab().toImage().copy(22, cube.height()//2 - 12, 22, 24))
+    assert frames[0] != frames[1] != frames[2]
+    cube.settle_motion()
 
     window.navigate('download')
     settled(window)

@@ -36,6 +36,7 @@ def check_launcher(path,versioned=False,filename=None):
         deadline=time.monotonic()+30
         while not report.exists() and time.monotonic()<deadline:time.sleep(.05)
         assert json.loads(report.read_text())['result']=='pass'
+        assert (staged.parent/'started').is_file(), 'Main window did not acknowledge the update'
         assert settings.read_bytes()==original
         destination=updated_executable_path(exe,item.version)
         assert hashlib.sha256(destination.read_bytes()).hexdigest()==item.sha256

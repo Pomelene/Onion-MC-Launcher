@@ -1,29 +1,31 @@
 """THUnion service categories describe each tool before opening its web page."""
-from PySide6.QtCore import Qt,QObject,Signal,QRectF,QUrl
-from PySide6.QtGui import QPainter,QDesktopServices
+from PySide6.QtCore import Qt,QObject,Signal,QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QWidget,QStackedWidget,QDialog,QApplication
 from shiboken6 import isValid
-from .widgets import Page,Card,ContentRow,Empty,column,row,label,button,clear,NavigationItem
-from .theme import paint_color,corner
+from .i18n import tr
+from .widgets import PromptDialog,Page,Card,ContentRow,Empty,column,row,label,button,clear,NavigationItem
 from ..club_services import CONFIRMATION,read_catalog,sync_catalog
 
 
-class ServiceConfirmation(QDialog):
-    def __init__(self,parent):
-        super().__init__(parent);self.setWindowTitle('THUnion 社团服务');self.setFixedWidth(480)
-        body=column(self,24,18)
-        body.addWidget(label('访问社团服务','heading'))
-        notice=Card('THUnion · 清华联盟工坊',CONFIRMATION);body.addWidget(notice)
-        body.addWidget(label('本次运行仅确认一次，服务目录同步后保存在本地。','muted',True))
-        actions=row();actions.addStretch()
-        cancel=button('暂不进入',self.reject,'soft');proceed=button('确认并进入',self.accept,'primary')
-        for control in (cancel,proceed):control.setMinimumWidth(112);control.setFixedHeight(40);actions.addWidget(control)
-        cancel.setDefault(True);cancel.setFocus();body.addLayout(actions)
-
-    def paintEvent(self,event):
-        painter=QPainter(self);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(paint_color(self,'base'))
-        painter.drawRoundedRect(QRectF(self.rect()),corner(self,12),corner(self,12))
+class ServiceConfirmation(PromptDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(tr('社团服务'))
+        self.setFixedWidth(440)
+        body = column(self, 22, 22)
+        body.addWidget(label(tr(CONFIRMATION), '', True))
+        actions = row()
+        actions.addStretch()
+        cancel = button(tr('取消'), self.reject)
+        proceed = button(tr('确认并进入'), self.accept, 'primary', 'arrow')
+        for control in (cancel, proceed):
+            control.setMinimumWidth(96)
+            control.setFixedHeight(38)
+            actions.addWidget(control)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        body.addLayout(actions)
 
 
 class ServiceSession(QObject):

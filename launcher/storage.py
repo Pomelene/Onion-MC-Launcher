@@ -105,7 +105,7 @@ def _replace(temporary, target):
                 time.sleep(min(.02*2**attempt,.4))
 
 
-def _write(path, document):
+def _write(path, document, *, hidden=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -117,7 +117,8 @@ def _write(path, document):
             json.dump(document, output, ensure_ascii=False, indent=2)
             output.flush()
             os.fsync(output.fileno())
-        _hide(temporary)
+        if hidden:
+            _hide(temporary)
         if is_portable(path) and document.get('format_version')==2 and path.exists():
             original=path.read_bytes()
             if json.loads(original).get('format_version')==1:_backup_format_one(path,original)
